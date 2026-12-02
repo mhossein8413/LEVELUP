@@ -89,7 +89,7 @@ REST_FRAMEWORK = {
 
     # Authentication
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        'accounts.api.v1.authentication.RawSQLJWTAuthentication',
     ],
 
     # Permissions
@@ -138,6 +138,9 @@ SIMPLE_JWT = {
 
     # Refresh Token Rotation
     "ROTATE_REFRESH_TOKENS": False,
+
+    'USER_ID_FIELD': 'id',
+    'USER_ID_CLAIM': 'user_id',
 }
 
 ROOT_URLCONF = "core.urls"
