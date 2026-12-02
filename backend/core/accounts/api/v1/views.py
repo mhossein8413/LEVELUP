@@ -9,18 +9,15 @@ from rest_framework_simplejwt.exceptions import TokenError
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny , IsAuthenticated
 from rest_framework import status
-from rest_framework.exceptions import AuthenticationFailed, ParseError
+from rest_framework.exceptions import AuthenticationFailed, ParseError , ValidationError as DRFValidationError
 
-from .serializers import LoginSerializer
-from accounts.api.v1.services import authenticate_user , register_user
+from .serializers import LoginSerializer , ChangePasswordSerializer , RegisterSerializer , RefreshTokenSerializer
+from accounts.api.v1.services import authenticate_user , register_user , change_user_password
 from accounts.api.v1.tokens import create_jwt_tokens
 
 from django.db import transaction, IntegrityError
-
-from .serializers import RegisterSerializer
-from .serializers import RefreshTokenSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +279,93 @@ class RegisterView(APIView):
 
         except Exception:
             logger.exception("Unexpected error during registration")
+
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "خطایی در سرور رخ داده است. "
+                        "لطفاً بعداً دوباره تلاش کنید."
+                    ),
+                    "errors": None,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class ChangePasswordView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+
+        # 1. Validate input data
+        serializer = ChangePasswordSerializer(
+            data=request.data,
+            context={"request": request}
+        )
+
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "success": False,
+                    "message": "اطلاعات واردشده معتبر نیست.",
+                    "errors": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # 2. Change password using raw SQL
+            change_user_password(
+                user_id=request.user.id,
+                current_password=serializer.validated_data[
+                    "current_password"
+                ],
+                new_password=serializer.validated_data[
+                    "new_password"
+                ],
+            )
+
+            # 3. Successful response
+            return Response(
+                {
+                    "success": True,
+                    "message": "رمز عبور شما با موفقیت تغییر کرد.",
+                    "user": {
+                        "id": str(request.user.id),
+                        "username": request.user.username,
+                        "email": request.user.email,
+                    },
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except DRFValidationError as exc:
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "رمز عبور فعلی اشتباه است.",
+                    "errors": exc.detail,
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        except AuthenticationFailed as exc:
+
+            return Response(
+                {
+                    "success": False,
+                    "message": str(exc.detail),
+                    "errors": None,
+                },
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        except Exception:
+            logger.exception(
+                "Unexpected error while changing user password"
+            )
 
             return Response(
                 {

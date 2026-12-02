@@ -1,4 +1,6 @@
 from rest_framework import serializers
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 
 
 class LoginSerializer(serializers.Serializer):
@@ -155,5 +157,68 @@ class RegisterSerializer(serializers.Serializer):
 
         if errors:
             raise serializers.ValidationError(errors)
+
+        return attrs
+
+class ChangePasswordSerializer(serializers.Serializer):
+
+    current_password = serializers.CharField(
+        required=True,
+        write_only=True,
+        trim_whitespace=False,
+        error_messages={
+            "required": "وارد کردن رمز عبور فعلی الزامی است.",
+            "blank": "رمز عبور فعلی نمی‌تواند خالی باشد.",
+        }
+    )
+
+    new_password = serializers.CharField(
+        required=True,
+        write_only=True,
+        trim_whitespace=False,
+        error_messages={
+            "required": "وارد کردن رمز عبور جدید الزامی است.",
+            "blank": "رمز عبور جدید نمی‌تواند خالی باشد.",
+        }
+    )
+
+    confirm_password = serializers.CharField(
+        required=True,
+        write_only=True,
+        trim_whitespace=False,
+        error_messages={
+            "required": "تکرار رمز عبور جدید الزامی است.",
+            "blank": "تکرار رمز عبور نمی‌تواند خالی باشد.",
+        }
+    )
+
+    def validate_new_password(self, value):
+
+        try:
+            validate_password(
+                value,
+                user=self.context["request"].user
+            )
+
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages)
+
+        return value
+
+    def validate(self, attrs):
+
+        if attrs["new_password"] != attrs["confirm_password"]:
+            raise serializers.ValidationError({
+                "confirm_password": [
+                    "رمز عبور جدید و تکرار آن یکسان نیستند."
+                ]
+            })
+
+        if attrs["current_password"] == attrs["new_password"]:
+            raise serializers.ValidationError({
+                "new_password": [
+                    "رمز عبور جدید باید با رمز عبور فعلی متفاوت باشد."
+                ]
+            })
 
         return attrs

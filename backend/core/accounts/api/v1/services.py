@@ -1,7 +1,7 @@
 from django.db import connection, transaction
 from django.contrib.auth.hashers import check_password , make_password
 
-from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.exceptions import AuthenticationFailed , ValidationError
 
 from .authentication import SQLUser
 
@@ -107,10 +107,11 @@ def register_user(
     last_name="",
 ):
     """
-    Register a new user using raw SQL.
+    Register a new user and create their profile
+    and preferences using raw SQL.
     """
 
-    # Normalize input data
+    # 1. Normalize input data
     username = username.strip()
     email = email.strip().lower()
     phone_number = phone_number.strip()
@@ -118,12 +119,20 @@ def register_user(
     first_name = first_name.strip()
     last_name = last_name.strip()
 
-    # Hash password
+    # 2. Generate password hash
     password_hash = make_password(password)
 
-    # Insert user into PostgreSQL
+    # 3. Prepare initial profile data
+    display_name = " ".join(
+        part for part in (first_name, last_name) if part
+    ) or None
+
+    default_avatar = "avatars/default-avatar.png"
+
+    # 4. Create all user-related records atomically
     with connection.cursor() as cursor:
 
+        # Create user account
         cursor.execute(
             """
             INSERT INTO public.users (
@@ -135,7 +144,6 @@ def register_user(
                 last_name
             )
             VALUES (%s, %s, %s, %s, %s, %s)
-
             RETURNING
                 id,
                 username,
@@ -156,15 +164,46 @@ def register_user(
 
         user_data = cursor.fetchone()
 
-    (
-        user_id,
-        username,
-        email,
-        is_active,
-        is_staff,
-        is_superuser,
-    ) = user_data
+        (
+            user_id,
+            username,
+            email,
+            is_active,
+            is_staff,
+            is_superuser,
+        ) = user_data
 
+        # Create user profile
+        cursor.execute(
+            """
+            INSERT INTO public.user_profiles (
+                user_id,
+                display_name,
+                avatar_url,
+                timezone
+            )
+            VALUES (%s, %s, %s, %s)
+            """,
+            [
+                user_id,
+                display_name,
+                default_avatar,
+                "UTC",
+            ],
+        )
+
+        # Create default user preferences
+        cursor.execute(
+            """
+            INSERT INTO public.user_preferences (
+                user_id
+            )
+            VALUES (%s)
+            """,
+            [user_id],
+        )
+
+    # 5. Return the created user
     return SQLUser(
         user_id=user_id,
         username=username,
@@ -173,3 +212,63 @@ def register_user(
         is_staff=is_staff,
         is_superuser=is_superuser,
     )
+
+@transaction.atomic
+def change_user_password(user_id, current_password, new_password):
+    """
+    Change a user's password using raw SQL.
+    """
+
+    with connection.cursor() as cursor:
+
+        # 1. Get current password hash and account status
+        cursor.execute(
+            """
+            SELECT
+                password,
+                is_active
+            FROM public.users
+            WHERE id = %s
+            FOR UPDATE
+            """,
+            [user_id],
+        )
+
+        user_data = cursor.fetchone()
+
+        # 2. Check whether user exists
+        if user_data is None:
+            raise AuthenticationFailed(
+                "حساب کاربری موردنظر پیدا نشد."
+            )
+
+        password_hash, is_active = user_data
+
+        # 3. Check account status
+        if not is_active:
+            raise AuthenticationFailed(
+                "حساب کاربری شما غیرفعال است."
+            )
+
+        # 4. Verify current password
+        if not check_password(current_password, password_hash):
+            raise ValidationError({
+                "current_password": [
+                    "رمز عبور فعلی اشتباه است."
+                ]
+            })
+
+        # 5. Hash new password
+        new_password_hash = make_password(new_password)
+
+        # 6. Update password in database
+        cursor.execute(
+            """
+            UPDATE public.users
+            SET password = %s
+            WHERE id = %s
+            """,
+            [new_password_hash, user_id],
+        )
+
+    return True
