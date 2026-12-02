@@ -14,9 +14,12 @@ from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed, ParseError
 
 from .serializers import LoginSerializer
-from accounts.api.v1.services import authenticate_user
+from accounts.api.v1.services import authenticate_user , register_user
 from accounts.api.v1.tokens import create_jwt_tokens
 
+from django.db import transaction, IntegrityError
+
+from .serializers import RegisterSerializer
 from .serializers import RefreshTokenSerializer
 
 logger = logging.getLogger(__name__)
@@ -204,3 +207,90 @@ class RefreshView(APIView):
             },
             status=status.HTTP_200_OK
         )
+
+class RegisterView(APIView):
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+
+        try:
+            # 1. Validate registration data
+            serializer = RegisterSerializer(data=request.data)
+
+            if not serializer.is_valid():
+                return Response(
+                    {
+                        "success": False,
+                        "message": "اطلاعات ثبت‌نام معتبر نیست.",
+                        "errors": serializer.errors,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            # 2. Create user and generate tokens atomically
+            with transaction.atomic():
+
+                user = register_user(
+                    **serializer.validated_data
+                )
+
+                tokens = create_jwt_tokens(user)
+
+            # 3. Successful response
+            return Response(
+                {
+                    "success": True,
+                    "message": "حساب کاربری شما با موفقیت ایجاد شد.",
+
+                    "user": {
+                        "id": str(user.id),
+                        "username": user.username,
+                        "email": user.email,
+                    },
+
+                    "tokens": tokens,
+                },
+                status=status.HTTP_201_CREATED
+            )
+
+        except IntegrityError:
+
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "اطلاعات واردشده با حساب دیگری تداخل دارد. "
+                        "لطفاً اطلاعات خود را بررسی کنید."
+                    ),
+                    "errors": None,
+                },
+                status=status.HTTP_409_CONFLICT
+            )
+
+        except ParseError:
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "ساختار اطلاعات ارسالی نامعتبر است.",
+                    "errors": None,
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception:
+            logger.exception("Unexpected error during registration")
+
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "خطایی در سرور رخ داده است. "
+                        "لطفاً بعداً دوباره تلاش کنید."
+                    ),
+                    "errors": None,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )

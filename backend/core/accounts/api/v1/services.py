@@ -1,10 +1,9 @@
-from django.db import connection
-from django.contrib.auth.hashers import check_password
+from django.db import connection, transaction
+from django.contrib.auth.hashers import check_password , make_password
 
 from rest_framework.exceptions import AuthenticationFailed
 
 from .authentication import SQLUser
-
 
 def authenticate_user(identifier, password):
     """
@@ -88,6 +87,83 @@ def authenticate_user(identifier, password):
             """,
             [user_id],
         )
+
+    return SQLUser(
+        user_id=user_id,
+        username=username,
+        email=email,
+        is_active=is_active,
+        is_staff=is_staff,
+        is_superuser=is_superuser,
+    )
+
+@transaction.atomic
+def register_user(
+    username,
+    email,
+    phone_number,
+    password,
+    first_name="",
+    last_name="",
+):
+    """
+    Register a new user using raw SQL.
+    """
+
+    # Normalize input data
+    username = username.strip()
+    email = email.strip().lower()
+    phone_number = phone_number.strip()
+
+    first_name = first_name.strip()
+    last_name = last_name.strip()
+
+    # Hash password
+    password_hash = make_password(password)
+
+    # Insert user into PostgreSQL
+    with connection.cursor() as cursor:
+
+        cursor.execute(
+            """
+            INSERT INTO public.users (
+                username,
+                email,
+                phone_number,
+                password,
+                first_name,
+                last_name
+            )
+            VALUES (%s, %s, %s, %s, %s, %s)
+
+            RETURNING
+                id,
+                username,
+                email,
+                is_active,
+                is_staff,
+                is_superuser
+            """,
+            [
+                username,
+                email,
+                phone_number,
+                password_hash,
+                first_name,
+                last_name,
+            ],
+        )
+
+        user_data = cursor.fetchone()
+
+    (
+        user_id,
+        username,
+        email,
+        is_active,
+        is_staff,
+        is_superuser,
+    ) = user_data
 
     return SQLUser(
         user_id=user_id,
