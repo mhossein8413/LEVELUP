@@ -1,5 +1,12 @@
 import logging
 
+from uuid import UUID
+
+from django.db import connection
+
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import TokenError
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
@@ -10,9 +17,9 @@ from .serializers import LoginSerializer
 from accounts.api.v1.services import authenticate_user
 from accounts.api.v1.tokens import create_jwt_tokens
 
+from .serializers import RefreshTokenSerializer
 
 logger = logging.getLogger(__name__)
-
 
 class LoginView(APIView):
 
@@ -98,3 +105,102 @@ class LoginView(APIView):
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+
+class RefreshView(APIView):
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+
+        serializer = RefreshTokenSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "success": False,
+                    "message": "اطلاعات ارسالی معتبر نیست.",
+                    "errors": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        refresh_value = serializer.validated_data["refresh"]
+
+        try:
+            # Validate refresh token signature and expiration
+            refresh = RefreshToken(refresh_value)
+
+            # Extract user UUID
+            user_id = UUID(str(refresh["user_id"]))
+
+        except (TokenError, KeyError, TypeError, ValueError):
+            return Response(
+                {
+                    "success": False,
+                    "message": "Refresh Token نامعتبر یا منقضی شده است. لطفاً دوباره وارد شوید.",
+                    "errors": None,
+                },
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        # Check user existence and account status using raw SQL
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT
+                    id,
+                    username,
+                    email,
+                    is_active
+                FROM public.users
+                WHERE id = %s
+                """,
+                [user_id],
+            )
+
+            user_data = cursor.fetchone()   
+
+        if user_data is None:
+            return Response(
+                {
+                    "success": False,
+                    "message": "حساب کاربری موردنظر پیدا نشد.",
+                    "errors": None,
+                },
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        user_id, username, email, is_active = user_data
+
+        if not is_active:
+            return Response(
+                {
+                    "success": False,
+                    "message": "حساب کاربری شما غیرفعال است.",
+                    "errors": None,
+                },
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        # Generate a new access token
+        access_token = refresh.access_token
+
+        return Response(
+            {
+                "success": True,
+                "message": "توکن دسترسی با موفقیت تمدید شد.",
+
+                "user": {
+                    "id": str(user_id),
+                    "username": username,
+                    "email": email,
+                },
+
+                "tokens": {
+                    "access": str(access_token),
+                    "refresh": str(refresh),
+                },
+            },
+            status=status.HTTP_200_OK
+        )

@@ -23,3 +23,15 @@ class LoginSerializer(serializers.Serializer):
             "blank": "رمز عبور نمی‌تواند خالی باشد.",
         }
     )
+
+class RefreshTokenSerializer(serializers.Serializer):
+
+    refresh = serializers.CharField(
+        required=True,
+        write_only=True,
+        trim_whitespace=True,
+        error_messages={
+            "required": "ارسال Refresh Token الزامی است.",
+            "blank": "Refresh Token نمی‌تواند خالی باشد.",
+        }
+    )
