@@ -13,8 +13,8 @@ from rest_framework.permissions import AllowAny , IsAuthenticated
 from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed, ParseError , ValidationError as DRFValidationError
 
-from .serializers import LoginSerializer , ChangePasswordSerializer , RegisterSerializer , RefreshTokenSerializer
-from accounts.api.v1.services import authenticate_user , register_user , change_user_password
+from .serializers import LoginSerializer , ChangePasswordSerializer , RegisterSerializer , RefreshTokenSerializer , ProfileUpdateSerializer , PreferencesUpdateSerializer
+from accounts.api.v1.services import authenticate_user , register_user , change_user_password , get_user_profile , update_user_profile , get_user_preferences , update_user_preferences
 from accounts.api.v1.tokens import create_jwt_tokens
 
 from django.db import transaction, IntegrityError
@@ -378,3 +378,220 @@ class ChangePasswordView(APIView):
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+
+class ProfileView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        try:
+            # Retrieve the authenticated user's profile
+            profile_data = get_user_profile(request.user.id)
+
+            if profile_data is None:
+                return Response(
+                    {
+                        "success": False,
+                        "message": "حساب کاربری موردنظر پیدا نشد.",
+                        "errors": None,
+                    },
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "اطلاعات پروفایل با موفقیت دریافت شد.",
+                    "user": profile_data["user"],
+                    "profile": profile_data["profile"],
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except Exception:
+            logger.exception(
+                "Unexpected error while retrieving user profile"
+            )
+
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "خطایی هنگام دریافت اطلاعات پروفایل رخ داد."
+                    ),
+                    "errors": None,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    def patch(self, request):
+        serializer = ProfileUpdateSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "success": False,
+                    "message": "اطلاعات ارسالی معتبر نیست.",
+                    "errors": serializer.errors,
+                },
+                status=400
+            )
+
+        try:
+            profile = update_user_profile(
+                request.user.id,
+                **serializer.validated_data
+            )
+
+            if profile is None:
+                return Response(
+                    {
+                        "success": False,
+                        "message": "پروفایل کاربر پیدا نشد.",
+                        "errors": None,
+                    },
+                    status=404
+                )
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "پروفایل با موفقیت به‌روزرسانی شد.",
+                    "profile": profile,
+                },
+                status=200
+            )
+
+        except Exception:
+            logger.exception("Profile update failed.")
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "خطایی هنگام به‌روزرسانی پروفایل رخ داد.",
+                    "errors": None,
+                },
+                status=500
+            )
+
+class PreferencesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        try:
+            preferences = get_user_preferences(request.user.id)
+
+            if preferences is None:
+                return Response(
+                    {
+                        "success": False,
+                        "message": "تنظیمات کاربر پیدا نشد.",
+                        "errors": None,
+                    },
+                    status=404
+                )
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "تنظیمات کاربر با موفقیت دریافت شد.",
+                    "preferences": preferences,
+                },
+                status=200
+            )
+
+        except Exception:
+            logger.exception("Get user preferences failed.")
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "خطایی هنگام دریافت تنظیمات کاربر رخ داد.",
+                    "errors": None,
+                },
+                status=500
+            )
+    def patch(self, request):
+
+        # 1. Validate input data
+        serializer = PreferencesUpdateSerializer(
+            data=request.data
+        )
+
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "success": False,
+                    "message": "اطلاعات تنظیمات معتبر نیست.",
+                    "errors": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # 2. Update preferences using raw SQL
+            preferences = update_user_preferences(
+                request.user.id,
+                **serializer.validated_data
+            )
+
+            # 3. Check whether preferences exist
+            if preferences is None:
+                return Response(
+                    {
+                        "success": False,
+                        "message": "تنظیمات کاربر پیدا نشد.",
+                        "errors": None,
+                    },
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            # Remove internal user_id from API response
+            preferences.pop("user_id", None)
+
+            # 4. Successful response
+            return Response(
+                {
+                    "success": True,
+                    "message": "تنظیمات کاربر با موفقیت به‌روزرسانی شد.",
+                    "preferences": preferences,
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except Exception:
+            logger.exception("Update user preferences failed.")
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "خطایی هنگام به‌روزرسانی تنظیمات رخ داد.",
+                    "errors": None,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class MeView(APIView):
+    """
+    Return information about the authenticated user.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        user = request.user
+
+        return Response(
+            {
+                "success": True,
+                "message": "اطلاعات کاربر با موفقیت دریافت شد.",
+                "code": "user_retrieved",
+
+                "user": {
+                    "id": user.id,
+                },
+            },
+            status=status.HTTP_200_OK,
+        )

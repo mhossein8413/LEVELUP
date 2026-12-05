@@ -222,3 +222,85 @@ class ChangePasswordSerializer(serializers.Serializer):
             })
 
         return attrs
+
+class ProfileUpdateSerializer(serializers.Serializer):
+    display_name = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_null=True,
+        allow_blank=True
+    )
+
+    bio = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True
+    )
+
+    timezone = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=False
+    )
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError(
+                "حداقل یکی از فیلدهای پروفایل باید ارسال شود."
+            )
+
+        return attrs
+
+class PreferencesUpdateSerializer(serializers.Serializer):
+
+    # Privacy Settings
+    profile_visibility = serializers.ChoiceField(
+        choices=["public", "friends", "private"],
+        required=False
+    )
+
+    show_on_leaderboard = serializers.BooleanField(
+        required=False
+    )
+
+    allow_friend_requests = serializers.BooleanField(
+        required=False
+    )
+
+    show_activity = serializers.BooleanField(
+        required=False
+    )
+
+    # Personalization
+    language = serializers.CharField(
+        max_length=10,
+        required=False,
+        allow_blank=False
+    )
+
+    theme = serializers.ChoiceField(
+        choices=["light", "dark", "system"],
+        required=False
+    )
+
+    # Notification Settings
+    notifications_push_enabled = serializers.BooleanField(
+        required=False
+    )
+
+    notifications_sms_enabled = serializers.BooleanField(
+        required=False
+    )
+
+    weekly_email_report_enabled = serializers.BooleanField(
+        required=False
+    )
+
+    def validate(self, attrs):
+
+        if not attrs:
+            raise serializers.ValidationError(
+                "حداقل یک تنظیم باید برای به‌روزرسانی ارسال شود."
+            )
+
+        return attrs
