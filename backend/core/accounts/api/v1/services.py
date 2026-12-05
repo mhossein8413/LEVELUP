@@ -532,3 +532,102 @@ def update_user_preferences(user_id, **preferences):
     ]
 
     return dict(zip(columns, row))
+
+class InvalidInterestCategories(Exception):
+    pass
+
+def get_user_interests(user_id):
+    """
+    دریافت دسته‌بندی‌های انتخاب‌شده توسط کاربر.
+    """
+
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT
+                ac.id,
+                ac.name,
+                ac.description,
+                ac.icon,
+                ac.is_active,
+                ui.created_at
+            FROM public.user_interests AS ui
+            JOIN public.activity_categories AS ac
+                ON ac.id = ui.category_id
+            WHERE ui.user_id = %s
+            ORDER BY ac.name;
+        """, [user_id])
+
+        rows = cursor.fetchall()
+
+    return [
+        {
+            "id": str(row[0]),
+            "name": row[1],
+            "description": row[2],
+            "icon": row[3],
+            "is_active": row[4],
+            "selected_at": row[5],
+        }
+        for row in rows
+    ]
+
+
+def replace_user_interests(user_id, category_ids):
+    """
+    جایگزینی کامل علاقه‌مندی‌های قبلی کاربر با دسته‌بندی‌های جدید.
+    فقط دسته‌بندی‌های فعال پذیرفته می‌شوند.
+    """
+
+    if not category_ids:
+        raise InvalidInterestCategories(
+            "حداقل یک دسته‌بندی باید انتخاب شود."
+        )
+
+    placeholders = ", ".join(["%s"] * len(category_ids))
+
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+
+            # بررسی وجود و فعال بودن تمام دسته‌بندی‌های ارسالی
+            cursor.execute(
+                f"""
+                SELECT id
+                FROM public.activity_categories
+                WHERE is_active = TRUE
+                  AND id IN ({placeholders})
+                FOR SHARE;
+                """,
+                category_ids
+            )
+
+            valid_category_ids = {
+                row[0] for row in cursor.fetchall()
+            }
+
+            requested_category_ids = set(category_ids)
+
+            if valid_category_ids != requested_category_ids:
+                raise InvalidInterestCategories(
+                    "یک یا چند دسته‌بندی نامعتبر یا غیرفعال هستند."
+                )
+
+            # حذف علاقه‌مندی‌های قبلی
+            cursor.execute("""
+                DELETE FROM public.user_interests
+                WHERE user_id = %s;
+            """, [user_id])
+
+            # ثبت علاقه‌مندی‌های جدید
+            cursor.executemany(
+                """
+                INSERT INTO public.user_interests
+                    (user_id, category_id)
+                VALUES (%s, %s);
+                """,
+                [
+                    (user_id, category_id)
+                    for category_id in category_ids
+                ]
+            )
+
+    return get_user_interests(user_id)

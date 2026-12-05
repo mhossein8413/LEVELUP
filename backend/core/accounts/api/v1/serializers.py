@@ -304,3 +304,26 @@ class PreferencesUpdateSerializer(serializers.Serializer):
             )
 
         return attrs
+
+class UserInterestsSerializer(serializers.Serializer):
+
+    category_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        required=True,
+        allow_empty=False,
+        error_messages={
+            "required": "انتخاب دسته‌بندی‌ها الزامی است.",
+            "empty": "حداقل یک دسته‌بندی باید انتخاب شود.",
+            "not_a_list": "دسته‌بندی‌ها باید به‌صورت یک لیست ارسال شوند.",
+        }
+    )
+
+    def validate_category_ids(self, value):
+
+        # Prevent duplicate category IDs
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError(
+                "یک دسته‌بندی را نمی‌توانید چند بار انتخاب کنید."
+            )
+
+        return value

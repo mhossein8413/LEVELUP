@@ -1,6 +1,10 @@
 from django.urls import path
 
-from .views import LoginView, RefreshView , RegisterView , ChangePasswordView , ProfileView , PreferencesView , MeView
+from .views import( LoginView, RefreshView , RegisterView , ChangePasswordView ,
+    ProfileView,PreferencesView,
+    MeView,RegisterView,
+    LoginView,
+    UserInterestsView)
 
 
 app_name = "accounts"
@@ -12,5 +16,6 @@ urlpatterns = [
     path("change-password/",ChangePasswordView.as_view(),name="change-password",),
     path("profile/",ProfileView.as_view(),name="profile",),
     path('preferences/',PreferencesView.as_view(),name='preferences'),
-    path('me/' , MeView.as_view())
+    path('me/' , MeView.as_view()),
+    path("interests/", UserInterestsView.as_view(), name="interests"),
 ]

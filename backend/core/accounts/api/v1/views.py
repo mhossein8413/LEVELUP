@@ -13,8 +13,17 @@ from rest_framework.permissions import AllowAny , IsAuthenticated
 from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed, ParseError , ValidationError as DRFValidationError
 
-from .serializers import LoginSerializer , ChangePasswordSerializer , RegisterSerializer , RefreshTokenSerializer , ProfileUpdateSerializer , PreferencesUpdateSerializer
-from accounts.api.v1.services import authenticate_user , register_user , change_user_password , get_user_profile , update_user_profile , get_user_preferences , update_user_preferences
+from .serializers import (LoginSerializer , ChangePasswordSerializer , RegisterSerializer , RefreshTokenSerializer ,
+    ProfileUpdateSerializer,
+    PreferencesUpdateSerializer,
+    UserInterestsSerializer)
+from accounts.api.v1.services import (authenticate_user , register_user , change_user_password , get_user_profile ,
+    update_user_profile,
+    get_user_preferences,
+    update_user_preferences,
+    get_user_interests,
+    replace_user_interests,
+    InvalidInterestCategories)
 from accounts.api.v1.tokens import create_jwt_tokens
 
 from django.db import transaction, IntegrityError
@@ -595,3 +604,102 @@ class MeView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+class UserInterestsView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    # =====================================
+    # GET: Retrieve user's interests
+    # =====================================
+
+    def get(self, request):
+
+        try:
+            interests = get_user_interests(request.user.id)
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "علاقه‌مندی‌های کاربر با موفقیت دریافت شدند.",
+                    "interests": interests,
+                    "count": len(interests),
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to retrieve user interests."
+            )
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "خطایی هنگام دریافت علاقه‌مندی‌ها رخ داد.",
+                    "errors": None,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    # =====================================
+    # PUT: Replace user's interests
+    # =====================================
+
+    def put(self, request):
+
+        serializer = UserInterestsSerializer(
+            data=request.data
+        )
+
+        if not serializer.is_valid():
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "اطلاعات علاقه‌مندی‌ها معتبر نیست.",
+                    "errors": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            interests = replace_user_interests(
+                user_id=request.user.id,
+                category_ids=serializer.validated_data["category_ids"],
+            )
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "علاقه‌مندی‌های شما با موفقیت به‌روزرسانی شدند.",
+                    "interests": interests,
+                    "count": len(interests),
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except InvalidInterestCategories as exc:
+
+            return Response(
+                {
+                    "success": False,
+                    "message": str(exc),
+                    "errors": None,
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to update user interests."
+            )
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "خطایی هنگام ذخیره علاقه‌مندی‌ها رخ داد.",
+                    "errors": None,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
