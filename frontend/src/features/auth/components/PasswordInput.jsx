@@ -1,16 +1,23 @@
 
 import { useState } from "react";
 
-function PasswordInput({ value, onChange }) {
+function PasswordInput({
+  id = "login-password",
+  label = "رمز عبور",
+  value,
+  onChange,
+  autoComplete = "current-password",
+  error,
+}) {
   const [visible, setVisible] = useState(false);
 
   return (
     <div className="space-y-2">
       <label
-        htmlFor="login-password"
+        htmlFor={id}
         className="block text-sm font-semibold text-on-surface"
       >
-        رمز عبور
+        {label}
       </label>
 
       <div className="relative flex items-center">
@@ -19,19 +26,22 @@ function PasswordInput({ value, onChange }) {
         </span>
 
         <input
-          id="login-password"
+          id={id}
           type={visible ? "text" : "password"}
+          dir="ltr"
           value={value}
           onChange={onChange}
-          autoComplete="current-password"
-          placeholder="••••••••"
+          autoComplete={autoComplete}
           required
-          className="w-full rounded-lg bg-surface-low py-3 pr-12 pl-12 text-sm outline-none transition-all focus:bg-white focus:ring-2 focus:ring-primary/20"
+          minLength={8}
+          className={`w-full rounded-lg bg-surface-low py-3 pl-12 pr-12 text-sm outline-none transition-all focus:bg-white focus:ring-2 focus:ring-primary/20 ${
+            error ? "ring-2 ring-red-300" : ""
+          }`}
         />
 
         <button
           type="button"
-          onClick={() => setVisible(!visible)}
+          onClick={() => setVisible((v) => !v)}
           aria-label={visible ? "مخفی کردن رمز" : "نمایش رمز"}
           className="absolute left-3.5 text-outline hover:text-on-surface"
         >
@@ -40,6 +50,12 @@ function PasswordInput({ value, onChange }) {
           </span>
         </button>
       </div>
+
+      {error && (
+        <p className="text-xs text-red-600">
+          {Array.isArray(error) ? error[0] : error}
+        </p>
+      )}
     </div>
   );
 }

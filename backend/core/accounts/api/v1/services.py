@@ -631,3 +631,32 @@ def replace_user_interests(user_id, category_ids):
             )
 
     return get_user_interests(user_id)
+
+def get_active_activity_categories():
+    """
+    دریافت تمام دسته‌بندی‌های فعال از دیتابیس.
+    """
+
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT
+                id,
+                name,
+                description,
+                icon
+            FROM public.activity_categories
+            WHERE is_active = TRUE
+            ORDER BY name;
+        """)
+
+        rows = cursor.fetchall()
+
+    return [
+        {
+            "id": str(row[0]),
+            "name": row[1],
+            "description": row[2],
+            "icon": row[3],
+        }
+        for row in rows
+    ]

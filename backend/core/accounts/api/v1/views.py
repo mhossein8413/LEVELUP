@@ -1,6 +1,7 @@
 import logging
 
 from uuid import UUID
+import re
 
 from django.db import connection
 
@@ -23,7 +24,9 @@ from accounts.api.v1.services import (authenticate_user , register_user , change
     update_user_preferences,
     get_user_interests,
     replace_user_interests,
-    InvalidInterestCategories)
+    InvalidInterestCategories,
+    get_active_activity_categories
+    )
 from accounts.api.v1.tokens import create_jwt_tokens
 
 from django.db import transaction, IntegrityError
@@ -213,6 +216,92 @@ class RefreshView(APIView):
             },
             status=status.HTTP_200_OK
         )
+
+
+class UsernameAvailabilityView(APIView):
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+
+        username = request.query_params.get(
+            "username", ""
+        ).strip()
+
+        # Validate username format
+        if not re.fullmatch(
+            r"[A-Za-z0-9_.-]{3,50}",
+            username
+        ):
+            return Response(
+                {
+                    "success": False,
+                    "available": False,
+                    "message": (
+                        "نام کاربری باید ۳ تا ۵۰ کاراکتر "
+                        "و شامل حروف لاتین، اعداد و _. - باشد."
+                    ),
+                    "errors": {
+                        "username": [
+                            "فرمت نام کاربری معتبر نیست."
+                        ]
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            with connection.cursor() as cursor:
+
+                cursor.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM public.users
+                        WHERE LOWER(BTRIM(username)) =
+                              LOWER(BTRIM(%s))
+                    )
+                    """,
+                    [username]
+                )
+
+                username_exists = cursor.fetchone()[0]
+
+            if username_exists:
+                return Response(
+                    {
+                        "success": True,
+                        "available": False,
+                        "message": "این نام کاربری قبلاً ثبت شده است."
+                    },
+                    status=status.HTTP_200_OK
+                )
+
+            return Response(
+                {
+                    "success": True,
+                    "available": True,
+                    "message": "این نام کاربری در دسترس است."
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except Exception:
+            logger.exception(
+                "Username availability check failed."
+            )
+
+            return Response(
+                {
+                    "success": False,
+                    "available": False,
+                    "message": "خطا در بررسی نام کاربری.",
+                    "errors": None
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
 
 class RegisterView(APIView):
 
@@ -699,6 +788,40 @@ class UserInterestsView(APIView):
                 {
                     "success": False,
                     "message": "خطایی هنگام ذخیره علاقه‌مندی‌ها رخ داد.",
+                    "errors": None,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class ActivityCategoriesView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        try:
+            categories = get_active_activity_categories()
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "دسته‌بندی‌های فعالیت با موفقیت دریافت شدند.",
+                    "categories": categories,
+                    "count": len(categories),
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to retrieve activity categories."
+            )
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "خطایی هنگام دریافت دسته‌بندی‌ها رخ داد.",
                     "errors": None,
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR

@@ -1,6 +1,6 @@
 
 import { useLogin } from "../../features/auth/hooks/useLogin";
-import { useNavigate, useLocation } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 
 import AuthLayout from "../../layouts/AuthLayout";
 
@@ -8,6 +8,8 @@ import LoginForm from "../../features/auth/components/LoginForm";
 import LoginSidebar from "../../features/auth/components/LoginSidebar";
 
 import Alert from "../../components/ui/Alert";
+
+
 
 function LoginPage() {
   const navigate = useNavigate();
@@ -34,7 +36,21 @@ function LoginPage() {
     "";
 
   return (
-    <AuthLayout sidebar={<LoginSidebar />}>
+    <AuthLayout
+      sidebar={<LoginSidebar />}
+      footer={
+        <p className="text-sm text-on-surface-variant">
+          هنوز حساب کاربری نداری؟
+
+          <Link
+            to="/register"
+            className="mr-1 font-bold text-primary hover:underline"
+          >
+            همین حالا رایگان ثبت‌نام کن
+          </Link>
+        </p>
+      }
+    >
 
       <header className="mb-8 flex items-center justify-between">
 

@@ -9,6 +9,12 @@ function FormField({
   placeholder,
   autoComplete,
   required = false,
+  dir = "rtl",
+  error,
+  maxLength,
+  minLength,
+  inputMode,
+  pattern,
 }) {
   return (
     <div className="space-y-2">
@@ -28,15 +34,30 @@ function FormField({
 
         <input
           id={id}
+          name={id}
           type={type}
+          dir={dir}
           value={value}
           onChange={onChange}
           placeholder={placeholder}
           autoComplete={autoComplete}
           required={required}
-          className="w-full rounded-lg bg-surface-low py-3 pr-12 pl-4 text-sm text-on-surface outline-none transition-all placeholder:text-outline/70 focus:bg-white focus:ring-2 focus:ring-primary/20"
+          maxLength={maxLength}
+          minLength={minLength}
+          inputMode={inputMode}
+          pattern={pattern}
+          aria-invalid={Boolean(error)}
+          className={`w-full rounded-lg bg-surface-low py-3 px-4 text-sm text-on-surface outline-none transition-all placeholder:text-outline/70 focus:bg-white focus:ring-2 focus:ring-primary/20 ${
+            icon ? "pr-12" : ""
+          } ${error ? "ring-2 ring-red-300" : ""}`}
         />
       </div>
+
+      {error && (
+        <p className="text-xs text-red-600" role="alert">
+          {Array.isArray(error) ? error[0] : error}
+        </p>
+      )}
     </div>
   );
 }

@@ -1,4 +1,3 @@
-
 import {
   Routes,
   Route,
@@ -13,6 +12,10 @@ import DashboardPage from "../../pages/dashboard/DashboardPage";
 
 import MainLayout from "../../layouts/MainLayout";
 
+import RegisterPage from "../../pages/auth/RegisterPage";
+
+import ProfilePage from "../../pages/profile/ProfilePage";
+
 function AppRouter() {
   return (
     <Routes>
@@ -22,6 +25,11 @@ function AppRouter() {
         <Route
           path="/login"
           element={<LoginPage />}
+        />
+
+        <Route
+          path="/register"
+          element={<RegisterPage />}
         />
       </Route>
 
@@ -35,6 +43,10 @@ function AppRouter() {
             element={<DashboardPage />}
           />
 
+          <Route
+            path="/profile"
+            element={<ProfilePage />}
+          />
         </Route>
 
       </Route>

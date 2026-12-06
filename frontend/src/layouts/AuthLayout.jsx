@@ -1,5 +1,5 @@
 
-function AuthLayout({ children, sidebar }) {
+function AuthLayout({ children, sidebar, footer }) {
   return (
     <main className="flex min-h-screen w-full items-center justify-center bg-surface p-4 md:p-10">
 
@@ -9,19 +9,17 @@ function AuthLayout({ children, sidebar }) {
 
           <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-primary/10 blur-3xl" />
 
+          <div className="pointer-events-none absolute -bottom-20 -left-20 h-64 w-64 rounded-full bg-secondary/10 blur-2xl" />
+
           <div className="relative z-10">
             {children}
           </div>
 
-          <footer className="relative z-10 mt-8 border-t border-surface-highest pt-6 text-center">
-            <p className="text-sm text-on-surface-variant">
-              هنوز حساب کاربری نداری؟
-
-              <span className="mr-1 font-bold text-primary">
-                همین حالا رایگان ثبت‌نام کن
-              </span>
-            </p>
-          </footer>
+          {footer && (
+            <footer className="relative z-10 mt-8 border-t border-surface-highest pt-6 text-center">
+              {footer}
+            </footer>
+          )}
 
         </section>
 
