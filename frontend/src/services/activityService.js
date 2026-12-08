@@ -9,7 +9,7 @@ const getTrackingEndpoint = () => {
     ""
   );
 
-  return `${apiRoot}/tracking/api/v1/activities/`;
+  return `${apiRoot}/atracking/api/v1/activities/`;
 };
 
 const createActivity = async (activityData) => {
