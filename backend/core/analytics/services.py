@@ -185,6 +185,7 @@ def _get_active_habits(user_id, today, week_start):
     query = """
         SELECT
             h.id,
+            h.activity_type_id,
             h.title,
             h.description,
             h.goal_direction,
@@ -328,6 +329,7 @@ def _get_active_habits(user_id, today, week_start):
     for row in rows:
         (
             habit_id,
+            activity_type_id,
             title,
             description,
             goal_direction,
@@ -350,6 +352,7 @@ def _get_active_habits(user_id, today, week_start):
                 "description": description,
                 "goal_direction": goal_direction,
                 "tracking_mode": tracking_mode,
+                "activity_type_id": str(activity_type_id),
                 "goals": {},
             }
 

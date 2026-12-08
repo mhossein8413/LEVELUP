@@ -1,0 +1,423 @@
+
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from django.db import connection, transaction
+from django.utils import timezone
+
+
+ALLOWED_OUTCOMES = {
+    "success",
+    "partial",
+    "failure",
+    "neutral",
+}
+
+
+def _parse_uuid(value, field_name):
+    try:
+        return str(UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError(
+            f"{field_name} باید یک UUID معتبر باشد."
+        )
+
+
+def _get_user_today(user_id):
+    """
+    Get today's date using the authenticated user's timezone.
+    """
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT timezone
+            FROM public.user_profiles
+            WHERE user_id = %s
+            """,
+            [user_id],
+        )
+
+        row = cursor.fetchone()
+
+    timezone_name = row[0] if row and row[0] else "UTC"
+
+    try:
+        user_timezone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        user_timezone = ZoneInfo("UTC")
+
+    return timezone.now().astimezone(user_timezone).date()
+
+
+def _parse_positive_decimal(value, field_name):
+    if value is None or isinstance(value, bool):
+        raise ValueError(
+            f"{field_name} الزامی است."
+        )
+
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError(
+            f"{field_name} باید عددی باشد."
+        )
+
+    if not number.is_finite() or number <= 0:
+        raise ValueError(
+            f"{field_name} باید عددی بزرگ‌تر از صفر باشد."
+        )
+
+    return number
+
+
+def _get_activity_type(activity_type_id):
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT
+                id,
+                name,
+                tracking_mode,
+                default_unit
+            FROM public.activity_types
+            WHERE id = %s
+              AND is_active = TRUE
+            """,
+            [activity_type_id],
+        )
+
+        row = cursor.fetchone()
+
+    if row is None:
+        raise ValueError(
+            "نوع فعالیت انتخاب‌شده وجود ندارد یا غیرفعال است."
+        )
+
+    return {
+        "id": str(row[0]),
+        "name": row[1],
+        "tracking_mode": row[2],
+        "default_unit": row[3],
+    }
+
+
+def _get_user_habit(user_id, habit_id, activity_type_id, today):
+    """
+    Verify that the selected habit belongs to the user
+    and matches the selected activity type.
+    """
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT
+                id,
+                title,
+                activity_type_id,
+                status,
+                start_date,
+                end_date
+            FROM public.habits
+            WHERE id = %s
+              AND user_id = %s
+            """,
+            [habit_id, user_id],
+        )
+
+        row = cursor.fetchone()
+
+    if row is None:
+        raise ValueError(
+            "عادت انتخاب‌شده یافت نشد."
+        )
+
+    (
+        habit_id,
+        title,
+        habit_activity_type_id,
+        habit_status,
+        start_date,
+        end_date,
+    ) = row
+
+    if str(habit_activity_type_id) != activity_type_id:
+        raise ValueError(
+            "نوع فعالیت باید با نوع فعالیت عادت یکسان باشد."
+        )
+
+    if habit_status != "active":
+        raise ValueError(
+            "فقط برای عادت‌های فعال می‌توان فعالیت ثبت کرد."
+        )
+
+    if today < start_date:
+        raise ValueError(
+            "تاریخ شروع این عادت هنوز نرسیده است."
+        )
+
+    if end_date and today > end_date:
+        raise ValueError(
+            "مهلت این عادت به پایان رسیده است."
+        )
+
+    return {
+        "id": str(habit_id),
+        "title": title,
+    }
+
+
+def _prepare_activity_measurement(activity_type, data):
+    """
+    Validate values based on the activity tracking mode.
+
+    Duration input is provided in minutes and stored in seconds.
+    Count/quantity input uses the activity type's default unit.
+    Boolean activities are represented by a completed record.
+    """
+
+    tracking_mode = activity_type["tracking_mode"]
+    default_unit = activity_type["default_unit"]
+
+    if tracking_mode == "duration":
+        if "duration_minutes" not in data:
+            raise ValueError(
+                "مدت فعالیت الزامی است."
+            )
+
+        duration_minutes = _parse_positive_decimal(
+            data["duration_minutes"],
+            "مدت فعالیت",
+        )
+
+        seconds = duration_minutes * Decimal("60")
+
+        if seconds != seconds.to_integral_value():
+            raise ValueError(
+                "مدت فعالیت باید به ثانیه کامل قابل تبدیل باشد."
+            )
+
+        duration_seconds = int(seconds)
+
+        if duration_seconds > 2147483647:
+            raise ValueError(
+                "مدت فعالیت بیش از حد مجاز است."
+            )
+
+        if "quantity" in data or "unit" in data:
+            raise ValueError(
+                "فعالیت زمان‌محور نمی‌تواند مقدار عددی یا واحد داشته باشد."
+            )
+
+        return {
+            "duration_seconds": duration_seconds,
+            "quantity": None,
+            "unit": None,
+        }
+
+    if tracking_mode in ("count", "quantity"):
+        if "duration_minutes" in data:
+            raise ValueError(
+                "فعالیت تعدادی نمی‌تواند مدت زمان داشته باشد."
+            )
+
+        quantity = _parse_positive_decimal(
+            data.get("quantity"),
+            "مقدار فعالیت",
+        )
+
+        if quantity.as_tuple().exponent < -2:
+            raise ValueError(
+                "مقدار فعالیت حداکثر دو رقم اعشار می‌تواند داشته باشد."
+            )
+
+        unit = str(
+            data.get("unit") or default_unit or ""
+        ).strip()
+
+        if not unit:
+            raise ValueError(
+                "واحد فعالیت الزامی است."
+            )
+
+        if unit != default_unit:
+            raise ValueError(
+                f"واحد فعالیت باید {default_unit} باشد."
+            )
+
+        return {
+            "duration_seconds": None,
+            "quantity": quantity,
+            "unit": unit,
+        }
+
+    if tracking_mode == "boolean":
+        if data.get("completed") is not True:
+            raise ValueError(
+                "برای ثبت این فعالیت، انجام‌شدن آن باید تأیید شود."
+            )
+
+        if any(
+            field in data
+            for field in ("duration_minutes", "quantity", "unit")
+        ):
+            raise ValueError(
+                "فعالیت Boolean به مقدار عددی یا مدت زمان نیاز ندارد."
+            )
+
+        return {
+            "duration_seconds": None,
+            "quantity": None,
+            "unit": None,
+        }
+
+    raise ValueError(
+        "نوع اندازه‌گیری فعالیت پشتیبانی نمی‌شود."
+    )
+
+
+@transaction.atomic
+def create_activity_record(user_id, data):
+    """
+    Create a completed manual activity for the authenticated user.
+
+    verification_status defaults to pending in the database.
+    Dashboard calculations include all verification statuses.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+
+    if not isinstance(data, dict):
+        raise ValueError(
+            "اطلاعات فعالیت معتبر نیست."
+        )
+
+    activity_type_id = _parse_uuid(
+        data.get("activity_type_id"),
+        "activity_type_id",
+    )
+
+    habit_id = data.get("habit_id")
+
+    if habit_id:
+        habit_id = _parse_uuid(
+            habit_id,
+            "habit_id",
+        )
+
+    outcome = data.get("outcome", "neutral")
+
+    if outcome not in ALLOWED_OUTCOMES:
+        raise ValueError(
+            "نتیجه فعالیت معتبر نیست."
+        )
+
+    note = data.get("note")
+
+    if note is not None:
+        note = str(note).strip() or None
+
+    activity_type = _get_activity_type(
+        activity_type_id
+    )
+
+    today = _get_user_today(user_id)
+
+    habit = None
+
+    if habit_id:
+        habit = _get_user_habit(
+            user_id=user_id,
+            habit_id=habit_id,
+            activity_type_id=activity_type_id,
+            today=today,
+        )
+
+    measurement = _prepare_activity_measurement(
+        activity_type=activity_type,
+        data=data,
+    )
+
+    title = str(
+        data.get("title")
+        or (habit["title"] if habit else activity_type["name"])
+    ).strip()
+
+    if not title:
+        raise ValueError(
+            "عنوان فعالیت نمی‌تواند خالی باشد."
+        )
+
+    if len(title) > 150:
+        raise ValueError(
+            "عنوان فعالیت حداکثر ۱۵۰ کاراکتر است."
+        )
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO public.activity_records (
+                user_id,
+                habit_id,
+                activity_type_id,
+                title,
+                duration_seconds,
+                quantity,
+                unit,
+                outcome,
+                source,
+                status,
+                verification_status,
+                note,
+                local_date
+            )
+            VALUES (
+                %s, %s, %s, %s,
+                %s, %s, %s, %s,
+                'manual',
+                'completed',
+                'pending',
+                %s,
+                %s
+            )
+            RETURNING id, created_at
+            """,
+            [
+                user_id,
+                habit_id,
+                activity_type_id,
+                title,
+                measurement["duration_seconds"],
+                measurement["quantity"],
+                measurement["unit"],
+                outcome,
+                note,
+                today,
+            ],
+        )
+
+        record_id, created_at = cursor.fetchone()
+
+    return {
+        "id": str(record_id),
+        "habit_id": habit_id,
+        "activity_type": activity_type,
+        "title": title,
+        "tracking_mode": activity_type["tracking_mode"],
+        "duration_seconds": measurement["duration_seconds"],
+        "quantity": (
+            float(measurement["quantity"])
+            if measurement["quantity"] is not None
+            else None
+        ),
+        "unit": measurement["unit"],
+        "outcome": outcome,
+        "source": "manual",
+        "status": "completed",
+        "verification_status": "pending",
+        "note": note,
+        "local_date": today.isoformat(),
+        "created_at": created_at.isoformat(),
+    }
