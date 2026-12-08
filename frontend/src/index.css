@@ -16,6 +16,18 @@
   --color-on-surface: #191c1e;
   --color-on-surface-variant: #464554;
   --color-outline: #767586;
+    --color-primary-fixed: #e1e0ff;
+  --color-primary-container: #6063ee;
+  --color-on-primary-container: #fffbff;
+
+  --color-surface-container-lowest: #ffffff;
+  --color-surface-container-low: #f2f4f6;
+  --color-surface-container: #eceef0;
+
+  --color-secondary-container: #6cf8bb;
+  --color-on-secondary-container: #00714d;
+
+  --color-error: #ba1a1a;
 
   --font-vazir: "Vazirmatn", "Plus Jakarta Sans", sans-serif;
 }
