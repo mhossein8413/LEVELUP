@@ -12,17 +12,52 @@ import { useAuthStore } from "../stores/authStore";
 import { useProfile } from "../features/Profile/hooks/useProfile";
 
 const navigationItems = [
-  { label: "داشبورد", icon: "grid_view", to: "/dashboard" },
-  { label: "چالش‌های من", icon: "flag" },
-  { label: "جدول رتبه‌بندی", icon: "leaderboard" },
-  { label: "کاوش چالش‌ها", icon: "explore" },
-  { label: "ایجاد چالش", icon: "add_circle" },
-  { label: "تایمر تمرکز", icon: "timer" },
-  { label: "اهداف و عادت‌ها", icon: "track_changes" },
-  { label: "آمار و پیشرفت", icon: "insights" },
-  { label: "دوستان و گروه‌ها", icon: "group" },
-  { label: "دستاوردها و نشان‌ها", icon: "military_tech" },
-  { label: "جریان اجتماعی", icon: "forum" },
+  {
+    label: "داشبورد",
+    icon: "grid_view",
+    to: "/dashboard",
+  },
+  {
+    label: "چالش‌های من",
+    icon: "flag",
+  },
+  {
+    label: "جدول رتبه‌بندی",
+    icon: "leaderboard",
+  },
+  {
+    label: "کاوش چالش‌ها",
+    icon: "explore",
+  },
+  {
+    label: "ایجاد چالش",
+    icon: "add_circle",
+  },
+  {
+    label: "تایمر تمرکز",
+    icon: "timer",
+  },
+  {
+    label: "اهداف و عادت‌ها",
+    icon: "track_changes",
+    to: "/goals",
+  },
+  {
+    label: "آمار و پیشرفت",
+    icon: "insights",
+  },
+  {
+    label: "دوستان و گروه‌ها",
+    icon: "group",
+  },
+  {
+    label: "دستاوردها و نشان‌ها",
+    icon: "military_tech",
+  },
+  {
+    label: "جریان اجتماعی",
+    icon: "forum",
+  },
 ];
 
 function MainLayout() {

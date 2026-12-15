@@ -6,7 +6,10 @@ import DashboardSummary from "../../features/dashboard/components/DashboardSumma
 import HabitsOverview from "../../features/dashboard/components/HabitsOverview";
 import WeeklyActivity from "../../features/dashboard/components/WeeklyActivity";
 
+import HabitCalendarSections from "../../features/goals/components/HabitCalendarSections";
+
 import Alert from "../../components/ui/Alert";
+
 
 function DashboardPage() {
   const {
@@ -17,7 +20,8 @@ function DashboardPage() {
     refetch,
   } = useDashboard();
 
-  // Loading state
+
+  // Loading
   if (isLoading) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4">
@@ -34,7 +38,8 @@ function DashboardPage() {
     );
   }
 
-  // Error state
+
+  // Error
   if (isError) {
     return (
       <div className="mx-auto max-w-3xl pt-10">
@@ -57,29 +62,49 @@ function DashboardPage() {
     );
   }
 
-  return (
-    <div dir="rtl" className="mx-auto w-full max-w-7xl space-y-6">
 
-      {/* Welcome section */}
+  return (
+    <div
+      dir="rtl"
+      className="mx-auto w-full max-w-7xl space-y-6"
+    >
+
+      {/* Welcome */}
       <DashboardHeader dashboard={dashboard} />
 
-      {/* Summary cards */}
+
+      {/* Summary */}
       <DashboardSummary summary={dashboard.summary} />
 
-      {/* Main dashboard content */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
 
-        {/* Habits */}
-        <div className="min-w-0 xl:col-span-8">
-          <HabitsOverview habits={dashboard.habits} />
-        </div>
+      {/* Main dashboard layout */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
 
-        {/* Weekly activity */}
-        <aside className="min-w-0 xl:col-span-4">
-          <WeeklyActivity days={dashboard.weekly_activity} />
+        {/* RIGHT COLUMN: Habits */}
+        <section className="min-w-0 space-y-5 xl:col-span-8">
+
+          <HabitsOverview
+            habits={dashboard.habits}
+          />
+
+        </section>
+
+
+        {/* LEFT COLUMN: Calendars and weekly activity */}
+        <aside className="min-w-0 space-y-4 xl:col-span-4">
+
+          {/* Weekly matrix + monthly heatmap */}
+          <HabitCalendarSections variant="dashboard" />
+
+          {/* Weekly activity - only one instance */}
+          <WeeklyActivity
+            days={dashboard.weekly_activity}
+          />
+
         </aside>
 
       </div>
+
 
       {/* Calculation information */}
       <div className="flex items-start gap-2 rounded-xl border border-slate-100 bg-white px-4 py-3">

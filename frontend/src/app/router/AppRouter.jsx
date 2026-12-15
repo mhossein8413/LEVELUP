@@ -16,6 +16,8 @@ import RegisterPage from "../../pages/auth/RegisterPage";
 
 import ProfilePage from "../../pages/profile/ProfilePage";
 
+import GoalsPage from "../../pages/goals/GoalsPage";
+
 function AppRouter() {
   return (
     <Routes>
@@ -41,6 +43,11 @@ function AppRouter() {
           <Route
             path="/dashboard"
             element={<DashboardPage />}
+          />
+
+          <Route
+            path="/goals"
+            element={<GoalsPage />}
           />
 
           <Route
