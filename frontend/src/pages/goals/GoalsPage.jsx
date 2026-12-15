@@ -1,9 +1,5 @@
 import { useMemo, useState } from "react";
 
-import WeeklyHabitMatrix from "../../features/goals/components/WeeklyHabitMatrix";
-
-import HabitCalendarSections from "../../features/goals/components/HabitCalendarSections";
-
 import {
   useHabits,
   useWeeklyMatrix,
@@ -13,17 +9,29 @@ import { useGoalMutations } from "../../features/goals/hooks/useGoalMutations";
 
 import HabitCard from "../../features/goals/components/HabitCard";
 import HabitFormModal from "../../features/goals/components/HabitFormModal";
+import HabitScheduleModal from "../../features/goals/components/HabitScheduleModal";
+import HabitRemindersModal from "../../features/goals/components/HabitRemindersModal";
+import ActivityLogModal from "../../features/goals/components/ActivityLogModal";
+import HabitActivityHistoryModal from "../../features/goals/components/HabitActivityHistoryModal";
 
-import MonthlyHeatmap from "../../features/goals/components/MonthlyHeatmap";
 
+/* =========================================
+   Summary Card
+========================================= */
 
-function SummaryCard({ title, value, description, icon }) {
+function SummaryCard({
+  title,
+  value,
+  description,
+  icon,
+}) {
   return (
     <div className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
 
       <div className="flex items-center justify-between gap-3">
 
         <div>
+
           <p className="text-sm text-slate-500">
             {title}
           </p>
@@ -35,12 +43,16 @@ function SummaryCard({ title, value, description, icon }) {
           <p className="mt-2 text-xs text-slate-400">
             {description}
           </p>
+
         </div>
 
+
         <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+
           <span className="material-symbols-outlined text-2xl">
             {icon}
           </span>
+
         </div>
 
       </div>
@@ -50,62 +62,218 @@ function SummaryCard({ title, value, description, icon }) {
 }
 
 
+/* =========================================
+   Goals Page
+========================================= */
+
 export default function GoalsPage() {
 
+  // =====================================
   // Modal states
+  // =====================================
+
   const [isFormOpen, setIsFormOpen] = useState(false);
+
   const [editingHabit, setEditingHabit] = useState(null);
 
+  const [scheduleHabit, setScheduleHabit] = useState(null);
+
+  const [reminderHabit, setReminderHabit] = useState(null);
+
+  const [activityHabit, setActivityHabit] = useState(null);
+
+  const [historyHabit, setHistoryHabit] = useState(null);
+
+
+  // =====================================
   // Filter states
+  // =====================================
+
   const [search, setSearch] = useState("");
+
   const [categoryFilter, setCategoryFilter] = useState("all");
+
   const [statusFilter, setStatusFilter] = useState("all");
 
-  // Error state
+
+  // =====================================
+  // Feedback states
+  // =====================================
+
   const [actionError, setActionError] = useState("");
 
+  const [activitySuccess, setActivitySuccess] = useState("");
+
+
+  // =====================================
   // API queries
+  // =====================================
+
   const habitsQuery = useHabits();
+
   const matrixQuery = useWeeklyMatrix();
 
+
+  // =====================================
   // API mutations
+  // =====================================
+
   const { updateHabit } = useGoalMutations();
 
+
+  // =====================================
   // Data
+  // =====================================
+
   const habits = habitsQuery.data || [];
+
   const matrixHabits = matrixQuery.data?.habits || [];
 
-  // Modal handlers
+
+  // =====================================
+  // Create / Edit Habit
+  // =====================================
+
   const openCreateModal = () => {
     setEditingHabit(null);
+
     setActionError("");
+
     setIsFormOpen(true);
   };
+
 
   const openEditModal = (habit) => {
     setEditingHabit(habit);
+
     setActionError("");
+
     setIsFormOpen(true);
   };
 
+
   const closeFormModal = () => {
     setIsFormOpen(false);
+
     setEditingHabit(null);
   };
 
+
+  // =====================================
+  // Weekly Schedule
+  // =====================================
+
+  const openScheduleModal = (habit) => {
+    setReminderHabit(null);
+
+    setActivityHabit(null);
+
+    setHistoryHabit(null);
+
+    setScheduleHabit(habit);
+  };
+
+
+  const closeScheduleModal = () => {
+    setScheduleHabit(null);
+  };
+
+
+  // =====================================
+  // Reminders
+  // =====================================
+
+  const openReminderModal = (habit) => {
+    setScheduleHabit(null);
+
+    setActivityHabit(null);
+
+    setHistoryHabit(null);
+
+    setReminderHabit(habit);
+  };
+
+
+  const closeReminderModal = () => {
+    setReminderHabit(null);
+  };
+
+
+  // =====================================
+  // Activity Logging
+  // =====================================
+
+  const openActivityModal = (habit) => {
+    setActionError("");
+
+    setActivitySuccess("");
+
+    setScheduleHabit(null);
+
+    setReminderHabit(null);
+
+    setHistoryHabit(null);
+
+    setActivityHabit(habit);
+  };
+
+
+  const closeActivityModal = () => {
+    setActivityHabit(null);
+  };
+
+
+  const handleActivitySuccess = () => {
+    setActivityHabit(null);
+
+    setActivitySuccess(
+      "فعالیت با موفقیت ثبت شد و در انتظار تأیید قرار گرفت."
+    );
+  };
+
+
+  // =====================================
+  // Activity History
+  // =====================================
+
+  const openHistoryModal = (habit) => {
+    setScheduleHabit(null);
+
+    setReminderHabit(null);
+
+    setActivityHabit(null);
+
+    setHistoryHabit(habit);
+  };
+
+
+  const closeHistoryModal = () => {
+    setHistoryHabit(null);
+  };
+
+
+  // =====================================
   // Summary calculations
+  // =====================================
+
   const activeCount = habits.filter(
     (habit) => habit.status === "active"
   ).length;
+
 
   const pausedCount = habits.filter(
     (habit) => habit.status === "paused"
   ).length;
 
+
   const weeklyRate =
     matrixQuery.data?.summary?.completion_rate;
 
+
+  // =====================================
   // Category list
+  // =====================================
+
   const categories = useMemo(() => {
     return [
       ...new Set(
@@ -119,7 +287,11 @@ export default function GoalsPage() {
     ];
   }, [habits]);
 
+
+  // =====================================
   // Search and filter
+  // =====================================
+
   const filteredHabits = useMemo(() => {
 
     return habits.filter((habit) => {
@@ -128,6 +300,7 @@ export default function GoalsPage() {
         habit.category?.name ||
         habit.activity_type?.category?.name ||
         "بدون دسته‌بندی";
+
 
       const searchMatch = [
         habit.title,
@@ -139,13 +312,16 @@ export default function GoalsPage() {
         .toLowerCase()
         .includes(search.toLowerCase());
 
+
       const categoryMatch =
         categoryFilter === "all" ||
         category === categoryFilter;
 
+
       const statusMatch =
         statusFilter === "all" ||
         habit.status === statusFilter;
+
 
       return (
         searchMatch &&
@@ -161,7 +337,11 @@ export default function GoalsPage() {
     statusFilter,
   ]);
 
-  // Toggle habit status
+
+  // =====================================
+  // Toggle Habit Status
+  // =====================================
+
   const handleToggleStatus = async (habit) => {
 
     setActionError("");
@@ -171,10 +351,12 @@ export default function GoalsPage() {
         ? "paused"
         : "active";
 
+
     try {
 
       await updateHabit.mutateAsync({
         habitId: habit.id,
+
         payload: {
           status: newStatus,
         },
@@ -192,7 +374,10 @@ export default function GoalsPage() {
   };
 
 
-  // Loading state
+  // =====================================
+  // Loading
+  // =====================================
+
   if (habitsQuery.isLoading) {
     return (
       <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3">
@@ -210,7 +395,10 @@ export default function GoalsPage() {
   }
 
 
-  // Error state
+  // =====================================
+  // Error
+  // =====================================
+
   if (habitsQuery.isError) {
     return (
       <div className="mx-auto max-w-2xl rounded-2xl border border-red-100 bg-red-50 p-6 text-center">
@@ -240,15 +428,19 @@ export default function GoalsPage() {
   }
 
 
+  // =====================================
+  // Main Page
+  // =====================================
+
   return (
     <div
       dir="rtl"
       className="mx-auto w-full max-w-7xl space-y-6"
     >
 
-      {/* =========================
+      {/* =================================
           Page Header
-      ========================== */}
+      ================================= */}
 
       <section className="relative overflow-hidden rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
 
@@ -268,9 +460,11 @@ export default function GoalsPage() {
 
             </div>
 
+
             <h1 className="text-2xl font-extrabold text-slate-800 sm:text-3xl">
               اهداف و عادت‌های روزانه
             </h1>
+
 
             <p className="mt-3 max-w-2xl text-sm leading-7 text-slate-500">
               کوچک‌ترین قدم‌های روزانه، بزرگ‌ترین تحولات آینده را می‌سازند.
@@ -279,7 +473,7 @@ export default function GoalsPage() {
 
           </div>
 
-          {/* Header actions */}
+
           <div className="flex shrink-0 items-center gap-3">
 
             <button
@@ -296,10 +490,13 @@ export default function GoalsPage() {
 
             </button>
 
+
             <span className="hidden text-3xl text-emerald-600 sm:block">
+
               <span className="material-symbols-outlined text-3xl">
                 track_changes
               </span>
+
             </span>
 
           </div>
@@ -309,9 +506,42 @@ export default function GoalsPage() {
       </section>
 
 
-      {/* =========================
+      {/* =================================
+          Activity Success
+      ================================= */}
+
+      {activitySuccess && (
+
+        <div
+          role="status"
+          className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700"
+        >
+
+          <span className="material-symbols-outlined text-xl">
+            check_circle
+          </span>
+
+          {activitySuccess}
+
+          <button
+            type="button"
+            onClick={() => setActivitySuccess("")}
+            className="mr-auto rounded-lg p-1 transition hover:bg-emerald-100"
+            aria-label="بستن پیام"
+          >
+            <span className="material-symbols-outlined text-lg">
+              close
+            </span>
+          </button>
+
+        </div>
+
+      )}
+
+
+      {/* =================================
           Summary Cards
-      ========================== */}
+      ================================= */}
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
 
@@ -322,6 +552,7 @@ export default function GoalsPage() {
           icon="track_changes"
         />
 
+
         <SummaryCard
           title="عادت‌های فعال"
           value={new Intl.NumberFormat("fa-IR").format(activeCount)}
@@ -329,12 +560,14 @@ export default function GoalsPage() {
           icon="task_alt"
         />
 
+
         <SummaryCard
           title="عادت‌های متوقف‌شده"
           value={new Intl.NumberFormat("fa-IR").format(pausedCount)}
           description="قابل فعال‌سازی مجدد"
           icon="pause_circle"
         />
+
 
         <SummaryCard
           title="پایبندی هفتگی"
@@ -345,20 +578,21 @@ export default function GoalsPage() {
                 ? `${new Intl.NumberFormat("fa-IR").format(weeklyRate)}٪`
                 : "—"
           }
-          description="بر اساس ماتریس هفتگی"
+          description="بر اساس اطلاعات پیشرفت هفتگی"
           icon="insights"
         />
 
       </section>
 
 
-      {/* =========================
+      {/* =================================
           Habits Section
-      ========================== */}
+      ================================= */}
 
       <section className="space-y-4">
 
-        {/* Section header and filters */}
+        {/* Section Header and Filters */}
+
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
 
           <div>
@@ -373,7 +607,9 @@ export default function GoalsPage() {
 
           </div>
 
+
           {/* Filters */}
+
           <div className="flex flex-col gap-2 sm:flex-row">
 
             <input
@@ -385,6 +621,7 @@ export default function GoalsPage() {
               placeholder="جست‌وجوی عادت..."
               className="min-w-0 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:w-56"
             />
+
 
             <select
               value={categoryFilter}
@@ -399,15 +636,18 @@ export default function GoalsPage() {
               </option>
 
               {categories.map((category) => (
+
                 <option
                   key={category}
                   value={category}
                 >
                   {category}
                 </option>
+
               ))}
 
             </select>
+
 
             <select
               value={statusFilter}
@@ -444,18 +684,22 @@ export default function GoalsPage() {
         </div>
 
 
-        {/* Action error */}
+        {/* Action Error */}
+
         {actionError && (
+
           <div
             role="alert"
             className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-600"
           >
             {actionError}
           </div>
+
         )}
 
 
-        {/* Habit cards */}
+        {/* Habit Cards */}
+
         {filteredHabits.length > 0 ? (
 
           <div
@@ -472,10 +716,12 @@ export default function GoalsPage() {
                 (item) => item.id === habit.id
               );
 
+
               const todayProgress =
                 matrixHabit?.days?.find(
                   (day) => day.is_today
                 );
+
 
               return (
                 <HabitCard
@@ -484,6 +730,10 @@ export default function GoalsPage() {
                   todayProgress={todayProgress}
                   onToggleStatus={handleToggleStatus}
                   onEdit={openEditModal}
+                  onManageSchedule={openScheduleModal}
+                  onManageReminders={openReminderModal}
+                  onLogActivity={openActivityModal}
+                  onViewHistory={openHistoryModal}
                   isUpdating={updateHabit.isPending}
                 />
               );
@@ -493,7 +743,8 @@ export default function GoalsPage() {
 
         ) : (
 
-          /* Empty state */
+          /* Empty State */
+
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-12 text-center">
 
             <span className="material-symbols-outlined text-5xl text-slate-300">
@@ -508,18 +759,23 @@ export default function GoalsPage() {
               فیلترها را تغییر بده یا اولین عادت خودت را ایجاد کن.
             </p>
 
+
             {habits.length === 0 && (
+
               <button
                 type="button"
                 onClick={openCreateModal}
                 className="mt-5 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-indigo-700"
               >
+
                 <span className="material-symbols-outlined">
                   add
                 </span>
 
                 ایجاد اولین عادت
+
               </button>
+
             )}
 
           </div>
@@ -529,17 +785,81 @@ export default function GoalsPage() {
       </section>
 
 
-      {/* =========================
-          Create / Edit Modal
-      ========================== */}
+      {/* =================================
+          Create / Edit Habit Modal
+      ================================= */}
 
       {isFormOpen && (
+
         <HabitFormModal
           key={editingHabit?.id || "new-habit"}
           habit={editingHabit}
           onClose={closeFormModal}
         />
+
       )}
+
+
+      {/* =================================
+          Weekly Schedule Modal
+      ================================= */}
+
+      {scheduleHabit && (
+
+        <HabitScheduleModal
+          key={scheduleHabit.id}
+          habit={scheduleHabit}
+          onClose={closeScheduleModal}
+        />
+
+      )}
+
+
+      {/* =================================
+          Reminders Modal
+      ================================= */}
+
+      {reminderHabit && (
+
+        <HabitRemindersModal
+          key={reminderHabit.id}
+          habit={reminderHabit}
+          onClose={closeReminderModal}
+        />
+
+      )}
+
+
+      {/* =================================
+          Activity Logging Modal
+      ================================= */}
+
+      {activityHabit && (
+
+        <ActivityLogModal
+          key={activityHabit.id}
+          habit={activityHabit}
+          onClose={closeActivityModal}
+          onSuccess={handleActivitySuccess}
+        />
+
+      )}
+
+
+      {/* =================================
+          Activity History Modal
+      ================================= */}
+
+      {historyHabit && (
+
+        <HabitActivityHistoryModal
+          key={historyHabit.id}
+          habit={historyHabit}
+          onClose={closeHistoryModal}
+        />
+
+      )}
+
     </div>
   );
 }
