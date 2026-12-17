@@ -1,3 +1,5 @@
+import { useHabitSchedule } from "../hooks/useGoalsData";
+
 function formatNumber(value) {
   return new Intl.NumberFormat("fa-IR", {
     maximumFractionDigits: 2,
@@ -43,6 +45,19 @@ const TRACKING_LABELS = {
   boolean: "انجام / عدم انجام",
 };
 
+const WEEKDAY_LABELS = {
+  0: "شنبه",
+  1: "یکشنبه",
+  2: "دوشنبه",
+  3: "سه‌شنبه",
+  4: "چهارشنبه",
+  5: "پنجشنبه",
+  6: "جمعه",
+};
+
+function formatScheduleTime(value) {
+  return value ? String(value).slice(0, 5) : "—";
+}
 
 function getCategoryIcon(category) {
   if (category.includes("ورزش")) {
@@ -109,6 +124,10 @@ export default function HabitCard({
   isUpdating = false,
 }) {
   const goals = getGoals(habit.goals);
+
+  const scheduleQuery = useHabitSchedule(habit.id);
+
+  const schedules = scheduleQuery.data?.schedules || [];
 
   const activityType = habit.activity_type || {};
 
@@ -217,6 +236,87 @@ export default function HabitCard({
                 : "عمومی"}
           </span>
         )}
+
+      </div>
+
+      {/* =================================
+          Weekly Schedule
+      ================================= */}
+
+      <div className="mt-5 rounded-xl border border-slate-100 bg-slate-50 p-4">
+
+        <div className="mb-3 flex items-center gap-2">
+          <span className="material-symbols-outlined text-lg text-indigo-600">
+            schedule
+          </span>
+
+          <h4 className="text-sm font-bold text-slate-700">
+            برنامه زمانی هفتگی
+          </h4>
+        </div>
+
+        {scheduleQuery.isLoading && (
+          <p className="text-xs text-slate-400">
+            در حال دریافت ساعت‌ها...
+          </p>
+        )}
+
+        {scheduleQuery.isError && (
+          <p className="text-xs text-red-500">
+            دریافت برنامه زمانی ناموفق بود.
+          </p>
+        )}
+
+        {!scheduleQuery.isLoading &&
+          !scheduleQuery.isError &&
+          schedules.length > 0 && (
+
+            <div className="flex flex-wrap gap-2">
+
+              {schedules.map((slot) => (
+
+                <div
+                  key={slot.id}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+                    slot.is_active
+                      ? "border-indigo-100 bg-white text-slate-700"
+                      : "border-slate-200 bg-slate-100 text-slate-400"
+                  }`}
+                >
+
+                  <span className="font-bold">
+                    {WEEKDAY_LABELS[slot.weekday] || "نامشخص"}
+                  </span>
+
+                  <span className="text-indigo-600">
+                    {formatScheduleTime(slot.start_time)}
+                    {" تا "}
+                    {slot.end_time
+                      ? formatScheduleTime(slot.end_time)
+                      : "بدون ساعت پایان"}
+                  </span>
+
+                  {!slot.is_active && (
+                    <span className="text-[10px]">
+                      (غیرفعال)
+                    </span>
+                  )}
+
+                </div>
+
+              ))}
+
+            </div>
+          )}
+
+        {!scheduleQuery.isLoading &&
+          !scheduleQuery.isError &&
+          schedules.length === 0 && (
+
+            <p className="text-xs text-slate-400">
+              هنوز برنامه هفتگی برای این عادت تنظیم نشده است.
+            </p>
+          )}
 
       </div>
 

@@ -392,15 +392,16 @@ export default function HabitScheduleModal({
     }
 
 
+    // End time must be strictly greater than start time.
     const invalidTime = activeSlots.some(
       (slot) =>
         slot.has_end_time &&
-        slot.end_time === slot.start_time
+        slot.end_time <= slot.start_time
     );
 
     if (invalidTime) {
       setFormError(
-        "ساعت شروع و پایان یک بازه نمی‌توانند برابر باشند."
+        "ساعت پایان هر بازه باید بعد از ساعت شروع همان بازه باشد."
       );
 
       return;

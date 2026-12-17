@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 
 import ActivityLogModal from "./ActivityLogModal";
@@ -71,6 +70,18 @@ function GoalProgress({ title, goal }) {
 }
 
 function HabitCard({ habit, onLog }) {
+  const canLogActivity = habit.can_log_activity === true;
+
+  let scheduleMessage = "";
+
+  if (habit.schedule?.status === "upcoming") {
+    scheduleMessage = `ثبت فعالیت از ساعت ${habit.schedule.start_time} فعال می‌شود.`;
+  } else if (habit.schedule?.status === "expired") {
+    scheduleMessage = "بازه زمانی ثبت فعالیت به پایان رسیده است.";
+  } else if (!canLogActivity) {
+    scheduleMessage = "در حال حاضر امکان ثبت فعالیت وجود ندارد.";
+  }
+
   return (
     <article className="rounded-2xl border border-slate-100 bg-white p-4 transition-shadow hover:shadow-sm">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -86,23 +97,36 @@ function HabitCard({ habit, onLog }) {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-            فعال
-          </span>
-
-          <button
-            type="button"
-            onClick={() => onLog(habit)}
-            disabled={!habit.activity_type_id}
-            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <span className="material-symbols-outlined text-base">
-              add
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+              فعال
             </span>
 
-            ثبت فعالیت
-          </button>
+            <button
+              type="button"
+              onClick={() => onLog(habit)}
+              disabled={!habit.activity_type_id || !canLogActivity}
+              title={
+                !canLogActivity
+                  ? scheduleMessage
+                  : "ثبت فعالیت"
+              }
+              className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span className="material-symbols-outlined text-base">
+                add
+              </span>
+
+              ثبت فعالیت
+            </button>
+          </div>
+
+          {!canLogActivity && scheduleMessage && (
+            <p className="text-xs text-amber-600">
+              {scheduleMessage}
+            </p>
+          )}
         </div>
       </div>
 

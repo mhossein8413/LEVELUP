@@ -4,6 +4,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.db import connection
 from django.utils import timezone
 
+from goals.services import get_habit_schedule_status
+
 
 DURATION_UNIT_FACTORS = {
     "second": 1,
@@ -379,8 +381,45 @@ def _get_active_habits(user_id, today, week_start):
             **progress,
         }
 
-    return list(habits_by_id.values())
+        visible_habits = []
 
+    for habit in habits_by_id.values():
+
+        schedule_status = get_habit_schedule_status(
+            user_id=user_id,
+            habit_id=habit["id"],
+        )
+
+        # Do not show habits without an active schedule.
+        if not schedule_status:
+            continue
+
+        if not schedule_status["is_scheduled"]:
+            continue
+
+        # Show habits only on their scheduled weekdays.
+        if not schedule_status["is_scheduled_today"]:
+            continue
+
+        # Keep schedule information available for the frontend.
+        habit["schedule"] = {
+            "status": schedule_status["status"],
+            "start_time": schedule_status["start_time"],
+            "end_time": schedule_status["end_time"],
+            "timezone": schedule_status["timezone"],
+            "is_scheduled": schedule_status["is_scheduled"],
+            "is_scheduled_today": schedule_status["is_scheduled_today"],
+        }
+
+        # The frontend uses this field to enable or disable
+        # the activity registration button.
+        habit["can_log_activity"] = schedule_status[
+            "can_log_activity"
+        ]
+
+        visible_habits.append(habit)
+
+    return visible_habits
 
 def _get_weekly_activity(user_id, today, week_start):
     """

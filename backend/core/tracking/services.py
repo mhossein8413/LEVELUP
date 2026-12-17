@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.db import connection, transaction
 from django.utils import timezone
 
+from goals.services import get_habit_schedule_status
+
 
 ALLOWED_OUTCOMES = {
     "success",
@@ -161,6 +163,47 @@ def _get_user_habit(user_id, habit_id, activity_type_id, today):
     if end_date and today > end_date:
         raise ValueError(
             "مهلت این عادت به پایان رسیده است."
+        )
+
+        # Check whether the habit is scheduled and
+    # whether its activity logging window is currently open.
+    schedule_status = get_habit_schedule_status(
+        user_id=user_id,
+        habit_id=habit_id,
+    )
+
+    if not schedule_status or not schedule_status.get("can_log_activity"):
+        status_code = (
+            schedule_status.get("status")
+            if schedule_status
+            else None
+        )
+
+        if status_code == "not_configured":
+            raise ValueError(
+                "برای این عادت هنوز برنامه هفتگی تنظیم نشده است."
+            )
+
+        if status_code == "not_scheduled_today":
+            raise ValueError(
+                "امروز روز انجام این عادت نیست."
+            )
+
+        if status_code == "upcoming":
+            start_time = schedule_status.get("start_time")
+
+            raise ValueError(
+                f"زمان شروع این عادت هنوز نرسیده است. "
+                f"شروع برنامه از ساعت {start_time} است."
+            )
+
+        if status_code == "expired":
+            raise ValueError(
+                "بازه زمانی ثبت فعالیت این عادت به پایان رسیده است."
+            )
+
+        raise ValueError(
+            "در حال حاضر امکان ثبت فعالیت برای این عادت وجود ندارد."
         )
 
     return {

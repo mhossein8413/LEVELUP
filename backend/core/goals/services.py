@@ -1090,6 +1090,253 @@ def _get_schedule_data(cursor, habit_id):
     }
 
 
+def get_habit_schedule_status(
+    user_id,
+    habit_id,
+    current_datetime=None,
+):
+    """
+    Determine whether a user can log activity for a habit
+    based on its active weekly schedule.
+
+    Weekday mapping:
+        0 = Saturday
+        1 = Sunday
+        2 = Monday
+        3 = Tuesday
+        4 = Wednesday
+        5 = Thursday
+        6 = Friday
+
+    Status values:
+        not_active
+        not_configured
+        not_scheduled_today
+        upcoming
+        available
+        expired
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+    habit_id = _parse_uuid(habit_id, "habit_id")
+
+    # 1. Retrieve habit status and user's timezone.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT
+                h.status,
+                COALESCE(
+                    NULLIF(BTRIM(p.timezone), ''),
+                    'UTC'
+                ) AS timezone
+            FROM public.habits AS h
+            LEFT JOIN public.user_profiles AS p
+                ON p.user_id = h.user_id
+            WHERE h.id = %s
+              AND h.user_id = %s
+            """,
+            [habit_id, user_id],
+        )
+
+        habit_row = cursor.fetchone()
+
+        if habit_row is None:
+            return None
+
+        habit_status, timezone_name = habit_row
+
+    # 2. Resolve the user's timezone.
+    try:
+        user_timezone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        user_timezone = ZoneInfo("UTC")
+        timezone_name = "UTC"
+
+    # 3. Get the current local datetime.
+    now = current_datetime or timezone.now()
+
+    if timezone.is_naive(now):
+        now = timezone.make_aware(
+            now,
+            user_timezone,
+        )
+    else:
+        now = now.astimezone(user_timezone)
+
+    # 4. Inactive habits cannot receive new activities.
+    if habit_status != "active":
+        return {
+            "habit_id": habit_id,
+            "is_scheduled": False,
+            "is_scheduled_today": False,
+            "can_log_activity": False,
+            "status": "not_active",
+            "start_time": None,
+            "end_time": None,
+            "timezone": timezone_name,
+        }
+
+    # 5. Retrieve active schedule entries.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT
+                weekday,
+                start_time,
+                end_time
+            FROM public.habit_schedules
+            WHERE habit_id = %s
+              AND is_active = TRUE
+            ORDER BY weekday, start_time
+            """,
+            [habit_id],
+        )
+
+        schedules = cursor.fetchall()
+
+    # 6. No active weekly schedule exists.
+    if not schedules:
+        return {
+            "habit_id": habit_id,
+            "is_scheduled": False,
+            "is_scheduled_today": False,
+            "can_log_activity": False,
+            "status": "not_configured",
+            "start_time": None,
+            "end_time": None,
+            "timezone": timezone_name,
+        }
+
+    # Python weekday:
+    # Monday = 0 ... Sunday = 6
+    #
+    # Project weekday:
+    # Saturday = 0 ... Friday = 6
+    today_weekday = (now.weekday() + 2) % 7
+
+    # 7. Select today's active schedule entries.
+    today_schedules = [
+        schedule
+        for schedule in schedules
+        if schedule[0] == today_weekday
+    ]
+
+    if not today_schedules:
+        return {
+            "habit_id": habit_id,
+            "is_scheduled": True,
+            "is_scheduled_today": False,
+            "can_log_activity": False,
+            "status": "not_scheduled_today",
+            "start_time": None,
+            "end_time": None,
+            "timezone": timezone_name,
+        }
+
+    # 8. Evaluate today's time slots.
+    upcoming_slots = []
+    expired_slots = []
+
+    for _, start_time, end_time in today_schedules:
+
+        start_at = now.replace(
+            hour=start_time.hour,
+            minute=start_time.minute,
+            second=start_time.second,
+            microsecond=0,
+        )
+
+        end_at = None
+
+        if end_time is not None:
+            end_at = now.replace(
+                hour=end_time.hour,
+                minute=end_time.minute,
+                second=end_time.second,
+                microsecond=0,
+            )
+
+            # Support time slots that cross midnight.
+            if end_at <= start_at:
+                end_at += timedelta(days=1)
+
+        # Activity is allowed from start time until
+        # the configured end time.
+        if (
+            now >= start_at
+            and (
+                end_at is None
+                or now < end_at
+            )
+        ):
+            return {
+                "habit_id": habit_id,
+                "is_scheduled": True,
+                "is_scheduled_today": True,
+                "can_log_activity": True,
+                "status": "available",
+                "start_time": start_time.strftime("%H:%M"),
+                "end_time": (
+                    end_time.strftime("%H:%M")
+                    if end_time
+                    else None
+                ),
+                "timezone": timezone_name,
+            }
+
+        if now < start_at:
+            upcoming_slots.append(
+                (start_at, start_time, end_time)
+            )
+        else:
+            expired_slots.append(
+                (start_at, start_time, end_time)
+            )
+
+    # 9. There is another scheduled time slot later today.
+    if upcoming_slots:
+        next_slot = min(
+            upcoming_slots,
+            key=lambda item: item[0],
+        )
+
+        return {
+            "habit_id": habit_id,
+            "is_scheduled": True,
+            "is_scheduled_today": True,
+            "can_log_activity": False,
+            "status": "upcoming",
+            "start_time": next_slot[1].strftime("%H:%M"),
+            "end_time": (
+                next_slot[2].strftime("%H:%M")
+                if next_slot[2]
+                else None
+            ),
+            "timezone": timezone_name,
+        }
+
+    # 10. All scheduled time slots have expired.
+    latest_slot = max(
+        expired_slots,
+        key=lambda item: item[0],
+    )
+
+    return {
+        "habit_id": habit_id,
+        "is_scheduled": True,
+        "is_scheduled_today": True,
+        "can_log_activity": False,
+        "status": "expired",
+        "start_time": latest_slot[1].strftime("%H:%M"),
+        "end_time": (
+            latest_slot[2].strftime("%H:%M")
+            if latest_slot[2]
+            else None
+        ),
+        "timezone": timezone_name,
+    }
+
 def get_habit_schedule(user_id, habit_id):
     """
     Get weekly schedule of a habit owned by the authenticated user.
