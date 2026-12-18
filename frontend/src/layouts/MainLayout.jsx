@@ -1,15 +1,18 @@
 
 import { useState } from "react";
+
 import {
   Link,
   NavLink,
   Outlet,
   useNavigate,
 } from "react-router-dom";
+
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useAuthStore } from "../stores/authStore";
 import { useProfile } from "../features/Profile/hooks/useProfile";
+
 
 const navigationItems = [
   {
@@ -20,6 +23,7 @@ const navigationItems = [
   {
     label: "چالش‌های من",
     icon: "flag",
+    to: "/challenges",
   },
   {
     label: "جدول رتبه‌بندی",
@@ -60,6 +64,7 @@ const navigationItems = [
   },
 ];
 
+
 function MainLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -69,7 +74,6 @@ function MainLayout() {
   const authUser = useAuthStore((state) => state.user);
   const clearAuth = useAuthStore((state) => state.clearAuth);
 
-  // دریافت نام نمایشی و تصویر واقعی پروفایل
   const { data: profileData } = useProfile();
 
   const profileUser = profileData?.user;
@@ -99,23 +103,32 @@ function MainLayout() {
 
   const secondaryText =
     authUser?.email ||
-    (authUser?.username ? `@${authUser.username}` : "عضو LEVEL UP");
+    (authUser?.username
+      ? `@${authUser.username}`
+      : "عضو LEVEL UP");
 
-  const closeSidebar = () => setSidebarOpen(false);
+  const closeSidebar = () => {
+    setSidebarOpen(false);
+  };
 
-  // خروج از حساب
+
+  // Logout
   const handleLogout = () => {
     clearAuth();
     queryClient.clear();
     closeSidebar();
 
-    navigate("/login", { replace: true });
+    navigate("/login", {
+      replace: true,
+    });
   };
+
 
   return (
     <div dir="rtl" className="min-h-screen bg-surface">
 
       {/* Mobile backdrop */}
+
       {sidebarOpen && (
         <button
           type="button"
@@ -125,14 +138,19 @@ function MainLayout() {
         />
       )}
 
+
       {/* Sidebar */}
+
       <aside
         className={`fixed inset-y-0 right-0 z-50 flex h-screen w-72 flex-col bg-white shadow-[0_1px_8px_rgba(0,0,0,0.04)] transition-transform duration-300 lg:translate-x-0 ${
-          sidebarOpen ? "translate-x-0" : "translate-x-full"
+          sidebarOpen
+            ? "translate-x-0"
+            : "translate-x-full"
         }`}
       >
 
         {/* Logo */}
+
         <div className="flex h-16 shrink-0 items-center gap-2 bg-white px-6">
 
           <span className="material-symbols-outlined text-3xl text-primary">
@@ -140,6 +158,7 @@ function MainLayout() {
           </span>
 
           <div className="flex flex-col">
+
             <span className="text-lg font-bold tracking-tight text-primary">
               لِول‌آپ
             </span>
@@ -147,27 +166,38 @@ function MainLayout() {
             <span className="text-[11px] text-on-surface-variant">
               هر روز بهتر از دیروز
             </span>
+
           </div>
 
+
           {/* Mobile close */}
+
           <button
             type="button"
             onClick={closeSidebar}
             aria-label="بستن منو"
             className="mr-auto rounded-lg p-2 text-on-surface-variant hover:bg-surface-container lg:hidden"
           >
-            <span className="material-symbols-outlined">close</span>
+            <span className="material-symbols-outlined">
+              close
+            </span>
           </button>
 
         </div>
 
+
         {/* Navigation */}
+
         <div className="flex-1 overflow-y-auto px-2 py-2">
 
-          <nav className="space-y-1" aria-label="منوی اصلی">
+          <nav
+            className="space-y-1"
+            aria-label="منوی اصلی"
+          >
 
             {navigationItems.map((item) =>
               item.to ? (
+
                 <NavLink
                   key={item.label}
                   to={item.to}
@@ -181,25 +211,36 @@ function MainLayout() {
                     }`
                   }
                 >
+
                   <span className="material-symbols-outlined text-xl">
                     {item.icon}
                   </span>
 
-                  <span>{item.label}</span>
+                  <span>
+                    {item.label}
+                  </span>
+
                 </NavLink>
+
               ) : (
+
                 <div
                   key={item.label}
                   aria-disabled="true"
                   title="این بخش هنوز پیاده‌سازی نشده است"
                   className="flex cursor-not-allowed items-center gap-2 rounded-xl px-4 py-2.5 text-sm text-on-surface-variant/80"
                 >
+
                   <span className="material-symbols-outlined text-xl">
                     {item.icon}
                   </span>
 
-                  <span>{item.label}</span>
+                  <span>
+                    {item.label}
+                  </span>
+
                 </div>
+
               )
             )}
 
@@ -207,10 +248,13 @@ function MainLayout() {
 
         </div>
 
+
         {/* User profile and actions */}
+
         <div className="m-2 flex shrink-0 items-center justify-between rounded-xl bg-surface-container-low p-2">
 
           {/* Clickable profile */}
+
           <Link
             to="/profile"
             onClick={closeSidebar}
@@ -218,10 +262,13 @@ function MainLayout() {
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg p-1"
           >
 
-            {/* Avatar with initials fallback */}
+            {/* Avatar */}
+
             <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary-fixed text-sm font-bold text-primary">
 
-              <span>{initials || "U"}</span>
+              <span>
+                {initials || "U"}
+              </span>
 
               {avatarUrl && (
                 <img
@@ -236,7 +283,9 @@ function MainLayout() {
 
             </div>
 
+
             <div className="flex min-w-0 flex-col">
+
               <span className="truncate text-sm font-semibold text-on-surface">
                 {displayName}
               </span>
@@ -244,11 +293,14 @@ function MainLayout() {
               <span className="truncate text-[11px] font-medium text-secondary">
                 {secondaryText}
               </span>
+
             </div>
 
           </Link>
 
+
           {/* Settings and logout */}
+
           <div className="flex shrink-0 items-center gap-1">
 
             <Link
@@ -258,10 +310,13 @@ function MainLayout() {
               aria-label="تنظیمات"
               className="rounded-lg p-1.5 text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface"
             >
+
               <span className="material-symbols-outlined text-lg">
                 settings
               </span>
+
             </Link>
+
 
             <button
               type="button"
@@ -270,9 +325,11 @@ function MainLayout() {
               aria-label="خروج از حساب"
               className="rounded-lg p-1.5 text-on-surface-variant transition-colors hover:bg-red-50 hover:text-error"
             >
+
               <span className="material-symbols-outlined text-lg">
                 logout
               </span>
+
             </button>
 
           </div>
@@ -281,10 +338,13 @@ function MainLayout() {
 
       </aside>
 
+
       {/* Main content */}
+
       <div className="min-h-screen lg:mr-72">
 
         {/* Mobile header */}
+
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-surface-highest bg-white/90 px-4 backdrop-blur-xl lg:hidden">
 
           <button
@@ -293,27 +353,40 @@ function MainLayout() {
             aria-label="باز کردن منو"
             className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container"
           >
-            <span className="material-symbols-outlined">menu</span>
+
+            <span className="material-symbols-outlined">
+              menu
+            </span>
+
           </button>
+
 
           <span className="font-bold text-primary">
             لِول‌آپ
           </span>
+
 
           <Link
             to="/profile"
             aria-label="پروفایل من"
             className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container"
           >
+
             <span className="material-symbols-outlined">
               account_circle
             </span>
+
           </Link>
 
         </header>
 
+
+        {/* Page content */}
+
         <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+
           <Outlet />
+
         </main>
 
       </div>
