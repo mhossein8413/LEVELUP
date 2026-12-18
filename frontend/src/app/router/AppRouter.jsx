@@ -14,7 +14,10 @@ import RegisterPage from "../../pages/auth/RegisterPage";
 import DashboardPage from "../../pages/dashboard/DashboardPage";
 import GoalsPage from "../../pages/goals/GoalsPage";
 import ProfilePage from "../../pages/profile/ProfilePage";
+
 import MyChallengesPage from "../../pages/challenges/MyChallengesPage";
+import CreateChallengePage from "../../pages/challenges/CreateChallengePage";
+import ChallengeDetailsPage from "../../pages/challenges/ChallengeDetailsPage";
 
 import MainLayout from "../../layouts/MainLayout";
 
@@ -23,24 +26,11 @@ function AppRouter() {
   return (
     <Routes>
 
-      {/* Public Routes */}
-
       <Route element={<GuestRoute />}>
-
-        <Route
-          path="/login"
-          element={<LoginPage />}
-        />
-
-        <Route
-          path="/register"
-          element={<RegisterPage />}
-        />
-
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
       </Route>
 
-
-      {/* Protected Routes */}
 
       <Route element={<ProtectedRoute />}>
 
@@ -62,6 +52,16 @@ function AppRouter() {
           />
 
           <Route
+            path="/challenges/create"
+            element={<CreateChallengePage />}
+          />
+
+          <Route
+            path="/challenges/:challengeId"
+            element={<ChallengeDetailsPage />}
+          />
+
+          <Route
             path="/profile"
             element={<ProfilePage />}
           />
@@ -71,15 +71,10 @@ function AppRouter() {
       </Route>
 
 
-      {/* Default Route */}
-
       <Route
         path="/"
         element={<Navigate to="/dashboard" replace />}
       />
-
-
-      {/* Not Found */}
 
       <Route
         path="*"

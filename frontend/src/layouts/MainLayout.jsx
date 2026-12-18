@@ -36,6 +36,7 @@ const navigationItems = [
   {
     label: "ایجاد چالش",
     icon: "add_circle",
+    to: "/challenges/create",
   },
   {
     label: "تایمر تمرکز",
