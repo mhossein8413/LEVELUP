@@ -29,10 +29,13 @@ const navigationItems = [
     label: "جدول رتبه‌بندی",
     icon: "leaderboard",
   },
+  
   {
     label: "کاوش چالش‌ها",
     icon: "explore",
+    to: "/challenges/explore",
   },
+
   {
     label: "ایجاد چالش",
     icon: "add_circle",
