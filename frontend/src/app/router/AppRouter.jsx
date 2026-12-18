@@ -19,6 +19,8 @@ import MyChallengesPage from "../../pages/challenges/MyChallengesPage";
 import ExploreChallengesPage from "../../pages/challenges/ExploreChallengesPage";
 import CreateChallengePage from "../../pages/challenges/CreateChallengePage";
 import ChallengeDetailsPage from "../../pages/challenges/ChallengeDetailsPage";
+import LeaderboardPage from "../../pages/leaderboard/LeaderboardPage";
+import FocusTimerPage from "../../pages/focus/FocusTimerPage";
 
 import MainLayout from "../../layouts/MainLayout";
 
@@ -74,6 +76,15 @@ function AppRouter() {
           <Route
             path="/profile"
             element={<ProfilePage />}
+          />
+
+          <Route
+          path="/leaderboard"
+          element={<LeaderboardPage />}
+          />
+          <Route
+          path="/focus-timer"
+          element={<FocusTimerPage />}
           />
 
         </Route>

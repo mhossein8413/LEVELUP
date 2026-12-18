@@ -166,8 +166,10 @@ function EmptyLeaderboard() {
 /* =========================================
    Missing Challenge State
 ========================================= */
-
-function ChallengeUnavailable() {
+function ChallengeUnavailable({
+  returnTo = "/challenges",
+  returnLabel = "چالش‌های من",
+}) {
   return (
     <div
       dir="rtl"
@@ -184,20 +186,21 @@ function ChallengeUnavailable() {
       </h1>
 
       <p className="mt-3 max-w-lg text-sm leading-8 text-on-surface-variant">
-        برای نمایش جزئیات و رتبه‌بندی، ابتدا باید اطلاعات چالش
-        از سرویس مربوطه دریافت شود. این بخش پس از اتصال API
-        کامل خواهد شد.
+        اطلاعات این چالش همراه آدرس صفحه ارسال نشده است.
+        در حال حاضر نمایش جزئیات به اطلاعاتی نیاز دارد که از
+        صفحات چالش دریافت می‌شوند. دریافت مستقل اطلاعات بر اساس
+        شناسه چالش پس از اتصال API فعال خواهد شد.
       </p>
 
       <Link
-        to="/challenges"
+        to={returnTo}
         className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-3 text-xs font-bold text-white transition-colors hover:bg-primary-container"
       >
         <span className="material-symbols-outlined text-lg">
           arrow_forward
         </span>
 
-        بازگشت به چالش‌های من
+        بازگشت به {returnLabel}
       </Link>
     </div>
   );
@@ -209,21 +212,42 @@ function ChallengeUnavailable() {
 
 export default function ChallengeDetailsPage() {
   const { challengeId } = useParams();
-  const location = useLocation();
+const location = useLocation();
 
-  const [activeTab, setActiveTab] = useState("overview");
+const [activeTab, setActiveTab] = useState("overview");
 
-  /*
-   * فعلاً اطلاعات از navigation state دریافت می‌شود.
-   * در مرحله اتصال API، دریافت اطلاعات با challengeId
-   * از سرویس جزئیات چالش انجام خواهد شد.
-   */
+const returnTo =
+  location.state?.from === "/challenges/explore"
+    ? "/challenges/explore"
+    : "/challenges";
 
-  const challenge = location.state?.challenge ?? null;
+const returnLabel =
+  returnTo === "/challenges/explore"
+    ? "کاوش چالش‌ها"
+    : "چالش‌های من";
 
-  if (!challenge || typeof challenge !== "object") {
-    return <ChallengeUnavailable />;
-  }
+const challengeFromState =
+  location.state?.challenge ?? null;
+
+const challenge =
+  challengeFromState &&
+  typeof challengeFromState === "object" &&
+  (
+    challengeFromState.id == null ||
+    String(challengeFromState.id) === String(challengeId)
+  )
+    ? challengeFromState
+    : null;
+
+if (!challenge) {
+  return (
+    <ChallengeUnavailable
+      returnTo={returnTo}
+      returnLabel={returnLabel}
+    />
+  );
+}
+
 
   const progress = getProgress(challenge.progress_percent);
 
@@ -278,11 +302,11 @@ export default function ChallengeDetailsPage() {
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-on-surface-variant">
         <Link
-          to="/challenges"
-          className="transition-colors hover:text-primary"
-        >
-          چالش‌های من
-        </Link>
+  to={returnTo}
+  className="transition-colors hover:text-primary"
+>
+  {returnLabel}
+</Link>
 
         <span className="material-symbols-outlined text-sm">
           chevron_left
@@ -365,15 +389,15 @@ export default function ChallengeDetailsPage() {
           </div>
 
           <Link
-            to="/challenges"
-            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-surface-container-low px-4 py-3 text-xs font-bold text-primary transition-colors hover:bg-primary-fixed"
-          >
-            <span className="material-symbols-outlined text-lg">
-              arrow_forward
-            </span>
+          to={returnTo}
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-surface-container-low px-4 py-3 text-xs font-bold text-primary transition-colors hover:bg-primary-fixed"
+        >
+          <span className="material-symbols-outlined text-lg">
+            arrow_forward
+          </span>
 
-            بازگشت به چالش‌ها
-          </Link>
+          بازگشت به {returnLabel}
+        </Link>
         </div>
       </section>
 

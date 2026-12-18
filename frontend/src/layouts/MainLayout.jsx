@@ -26,8 +26,9 @@ const navigationItems = [
     to: "/challenges",
   },
   {
-    label: "جدول رتبه‌بندی",
-    icon: "leaderboard",
+  label: "جدول رتبه‌بندی",
+  icon: "leaderboard",
+  to: "/leaderboard",
   },
   
   {
@@ -42,9 +43,10 @@ const navigationItems = [
     to: "/challenges/create",
   },
   {
-    label: "تایمر تمرکز",
-    icon: "timer",
-  },
+  label: "تایمر تمرکز",
+  icon: "timer",
+  to: "/focus-timer",
+},
   {
     label: "اهداف و عادت‌ها",
     icon: "track_changes",

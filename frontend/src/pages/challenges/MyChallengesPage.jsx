@@ -48,15 +48,16 @@ export default function MyChallengesPage() {
     }
   }, [challenges, activeFilter]);
 
-  const openChallengeDetails = (challenge) => {
-    if (!challenge?.id) return;
+const openChallengeDetails = (challenge) => {
+  if (!challenge?.id) return;
 
-    navigate(`/challenges/${challenge.id}`, {
-      state: {
-        challenge,
-      },
-    });
-  };
+  navigate(`/challenges/${challenge.id}`, {
+    state: {
+      challenge,
+      from: "/challenges",
+    },
+  });
+};
 
   return (
     <div className="space-y-6" dir="rtl">
