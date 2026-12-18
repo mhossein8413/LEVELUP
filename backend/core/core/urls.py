@@ -27,6 +27,8 @@ urlpatterns = [
     path("goals/",include("goals.urls"),),
     path("atracking/",include("tracking.urls"),),
     path("analytics/",include("analytics.urls"),),
+    path("gamification/",include("gamification.urls"),),
+
 ]
 
 if settings.DEBUG:

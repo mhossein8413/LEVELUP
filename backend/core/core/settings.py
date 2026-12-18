@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     "goals.apps.GoalsConfig",
     "tracking.apps.TrackingConfig",
     "analytics.apps.AnalyticsConfig",
+    "gamification.apps.GamificationConfig"
 ]
 
 MIDDLEWARE = [

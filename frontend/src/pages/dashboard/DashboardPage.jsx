@@ -3,8 +3,13 @@ import { useDashboard } from "../../features/dashboard/hooks/useDashboard";
 
 import DashboardHeader from "../../features/dashboard/components/DashboardHeader";
 import DashboardSummary from "../../features/dashboard/components/DashboardSummary";
+
+import ActiveChallenges from "../../features/dashboard/components/ActiveChallenges";
 import HabitsOverview from "../../features/dashboard/components/HabitsOverview";
 import WeeklyActivity from "../../features/dashboard/components/WeeklyActivity";
+
+import LatestBadges from "../../features/dashboard/components/LatestBadges";
+import FriendsLeaderboard from "../../features/dashboard/components/FriendsLeaderboard";
 
 import HabitCalendarSections from "../../features/goals/components/HabitCalendarSections";
 
@@ -63,6 +68,11 @@ function DashboardPage() {
   }
 
 
+  // Dashboard data
+  const habits = dashboard?.habits || [];
+  const weeklyActivity = dashboard?.weekly_activity || [];
+
+
   return (
     <div
       dir="rtl"
@@ -74,39 +84,76 @@ function DashboardPage() {
 
 
       {/* Summary */}
-      <DashboardSummary summary={dashboard.summary} />
+      <DashboardSummary summary={dashboard?.summary || {}} />
 
 
-      {/* Main dashboard layout */}
+      {/* Main Layout */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
 
-        {/* RIGHT COLUMN: Habits */}
-        <section className="min-w-0 space-y-5 xl:col-span-8">
+
+        {/* RIGHT COLUMN */}
+
+        <main className="min-w-0 space-y-6 xl:col-span-8">
+
+
+          {/* فقط یک بخش چالش فعال */}
+
+          <ActiveChallenges
+            challenges={dashboard?.active_challenges}
+          />
+
+
+          {/* بخش اهداف و عادت‌ها - متصل به Dashboard API */}
 
           <HabitsOverview
-            habits={dashboard.habits}
+            habits={habits}
           />
 
-        </section>
+
+        </main>
 
 
-        {/* LEFT COLUMN: Calendars and weekly activity */}
+        {/* LEFT COLUMN */}
+
         <aside className="min-w-0 space-y-4 xl:col-span-4">
 
-          {/* Weekly matrix + monthly heatmap */}
-          <HabitCalendarSections variant="dashboard" />
 
-          {/* Weekly activity - only one instance */}
-          <WeeklyActivity
-            days={dashboard.weekly_activity}
+          {/* Weekly Matrix + Monthly Heatmap */}
+
+          <HabitCalendarSections
+            variant="dashboard"
           />
+
+
+          {/* Weekly Activity */}
+
+          <WeeklyActivity
+            days={weeklyActivity}
+          />
+
+
+          {/* Latest Badges */}
+
+          <LatestBadges
+            badges={dashboard?.latest_badges}
+          />
+
+
+          {/* Friends Leaderboard */}
+
+          <FriendsLeaderboard
+            friends={dashboard?.friends_leaderboard}
+            currentUserId={dashboard?.user?.id}
+          />
+
 
         </aside>
 
       </div>
 
 
-      {/* Calculation information */}
+      {/* Information */}
+
       <div className="flex items-start gap-2 rounded-xl border border-slate-100 bg-white px-4 py-3">
 
         <span className="material-symbols-outlined text-lg text-indigo-600">
@@ -115,7 +162,7 @@ function DashboardPage() {
 
         <p className="text-xs leading-6 text-slate-500">
           آمار بر اساس فعالیت‌های تکمیل‌شده محاسبه می‌شود.
-          وضعیت تأیید فعالیت‌ها در این محاسبات فیلتر نمی‌شود.
+          وضعیت تأیید فعالیت‌ها در محاسبات فعلی داشبورد فیلتر نمی‌شود.
         </p>
 
       </div>
