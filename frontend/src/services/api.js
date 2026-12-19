@@ -70,7 +70,7 @@ api.interceptors.response.use(
 
         refreshPromise = axios
           .post(
-            `${baseURL}/refresh/`,
+            `${baseURL}/accounts/api/v1/refresh/`,
             { refresh: refreshToken },
             {
               headers: {

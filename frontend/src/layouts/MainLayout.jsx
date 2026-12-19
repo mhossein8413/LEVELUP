@@ -53,20 +53,24 @@ const navigationItems = [
     to: "/goals",
   },
   {
-    label: "آمار و پیشرفت",
-    icon: "insights",
+  label: "آمار و پیشرفت",
+  icon: "insights",
+  to: "/analytics",
   },
   {
-    label: "دوستان و گروه‌ها",
-    icon: "group",
+  label: "دوستان و گروه‌ها",
+  icon: "group",
+  to: "/friends-and-groups",
   },
   {
-    label: "دستاوردها و نشان‌ها",
-    icon: "military_tech",
+  label: "دستاوردها و نشان‌ها",
+  icon: "military_tech",
+  to: "/achievements",
   },
   {
-    label: "جریان اجتماعی",
-    icon: "forum",
+  label: "جریان اجتماعی",
+  icon: "forum",
+  to: "/social-feed",
   },
 ];
 

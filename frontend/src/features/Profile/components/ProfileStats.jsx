@@ -1,97 +1,117 @@
+function formatNumber(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "—";
+  return new Intl.NumberFormat("fa-IR").format(number);
+}
 
-const stats = [
-  {
-    id: "experience",
-    title: "کل امتیاز تجربه",
-    value: "۴,۲۵۰",
-    unit: "XP",
-    subtitle: "+۳۲۰ XP این هفته",
-    icon: "bolt",
-    color: "text-primary",
-    iconBackground: "bg-primary-fixed",
-    subtitleColor: "text-secondary",
-  },
-  {
-    id: "streak",
-    title: "زنجیره مداومت",
-    value: "۱۸",
-    unit: "روز",
-    subtitle: "رکورد شخصی: ۲۴ روز",
-    icon: "local_fire_department",
-    color: "text-secondary",
-    iconBackground: "bg-secondary-container",
-    subtitleColor: "text-on-surface-variant",
-  },
-  {
-    id: "adherence",
-    title: "نرخ پایبندی به عادات",
-    value: "۹۴",
-    unit: "%",
-    subtitle: "در ۳۰ روز اخیر",
-    icon: "track_changes",
-    color: "text-tertiary",
-    iconBackground: "bg-tertiary-fixed",
-    subtitleColor: "text-on-surface-variant",
-  },
-  {
-    id: "challenges",
-    title: "چالش‌های موفق",
-    value: "۱۲",
-    unit: "مأموریت",
-    subtitle: "۲ مورد در جریان",
-    icon: "military_tech",
-    color: "text-on-surface",
-    iconBackground: "bg-surface-container",
-    subtitleColor: "text-on-surface-variant",
-  },
-];
+function StatCard({ title, value, unit, subtitle, icon, tone }) {
+  const tones = {
+    primary: {
+      icon: "bg-primary-fixed text-primary",
+      value: "text-primary",
+    },
+    secondary: {
+      icon: "bg-secondary-container text-on-secondary-container",
+      value: "text-secondary",
+    },
+    tertiary: {
+      icon: "bg-tertiary-fixed text-on-tertiary-fixed",
+      value: "text-tertiary",
+    },
+    neutral: {
+      icon: "bg-surface-container text-on-surface",
+      value: "text-on-surface",
+    },
+  };
 
-function ProfileStats() {
+  const style = tones[tone] || tones.primary;
+
+  return (
+    <article className="flex min-w-0 items-center justify-between gap-3 rounded-2xl border border-outline-variant/20 bg-white p-4 shadow-sm sm:p-5">
+      <div className="min-w-0">
+        <p className="text-xs leading-6 text-on-surface-variant">
+          {title}
+        </p>
+
+        <div className="mt-1 flex flex-wrap items-baseline gap-1.5">
+          <span className={`text-2xl font-extrabold sm:text-3xl ${style.value}`}>
+            {value}
+          </span>
+          {unit && (
+            <span className="text-xs font-semibold text-on-surface-variant">
+              {unit}
+            </span>
+          )}
+        </div>
+
+        <p className="mt-1 text-[10px] leading-5 text-on-surface-variant sm:text-xs">
+          {subtitle}
+        </p>
+      </div>
+
+      <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl sm:h-12 sm:w-12 ${style.icon}`}>
+        <span className="material-symbols-outlined text-2xl">{icon}</span>
+      </div>
+    </article>
+  );
+}
+
+export default function ProfileStats({
+  gamification,
+  isLoading = false,
+}) {
+  const level = gamification?.level || {};
+  const streak = gamification?.streak || {};
+
+  const cards = [
+    {
+      id: "xp",
+      title: "مجموع امتیاز تجربه",
+      value: isLoading ? "—" : formatNumber(gamification?.total_xp),
+      unit: "XP",
+      subtitle: "مجموع امتیازهای اعطاشده",
+      icon: "bolt",
+      tone: "primary",
+    },
+    {
+      id: "level",
+      title: "سطح فعلی",
+      value: isLoading ? "—" : formatNumber(level.level),
+      unit: "سطح",
+      subtitle: level.xp_remaining_to_next_level != null
+        ? `${formatNumber(level.xp_remaining_to_next_level)} XP تا سطح بعدی`
+        : "بر اساس مجموع XP",
+      icon: "trending_up",
+      tone: "tertiary",
+    },
+    {
+      id: "current-streak",
+      title: "استمرار فعلی",
+      value: isLoading ? "—" : formatNumber(streak.current_streak),
+      unit: "روز",
+      subtitle: "تعداد روزهای متوالی فعلی",
+      icon: "local_fire_department",
+      tone: "secondary",
+    },
+    {
+      id: "longest-streak",
+      title: "بهترین رکورد استمرار",
+      value: isLoading ? "—" : formatNumber(streak.longest_streak),
+      unit: "روز",
+      subtitle: "بیشترین زنجیره ثبت‌شده",
+      icon: "workspace_premium",
+      tone: "neutral",
+    },
+  ];
+
   return (
     <section
       aria-label="آمار و دستاوردهای پروفایل"
-      className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+      className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
     >
-      {stats.map((stat) => (
-        <div
-          key={stat.id}
-          className="flex min-w-0 items-center justify-between gap-2 rounded-xl bg-white p-4 shadow-sm sm:p-5"
-        >
-          <div className="flex min-w-0 flex-col">
-            <span className="text-xs leading-6 text-on-surface-variant">
-              {stat.title}
-            </span>
-
-            <div className="mt-1 flex items-baseline gap-1">
-              <span
-                className={`text-2xl font-extrabold sm:text-3xl ${stat.color}`}
-              >
-                {stat.value}
-              </span>
-
-              <span className="text-xs font-semibold text-on-surface-variant">
-                {stat.unit}
-              </span>
-            </div>
-
-            <span
-              className={`mt-1 text-[10px] leading-5 sm:text-xs ${stat.subtitleColor}`}
-            >
-              {stat.subtitle}
-            </span>
-          </div>
-
-          <div
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl sm:h-12 sm:w-12 ${stat.iconBackground}`}
-          >
-            <span className={`material-symbols-outlined text-2xl ${stat.color}`}>
-              {stat.icon}
-            </span>
-          </div>
-        </div>
+      {cards.map((card) => (
+        <StatCard key={card.id} {...card} />
       ))}
     </section>
   );
 }
-
-export default ProfileStats;

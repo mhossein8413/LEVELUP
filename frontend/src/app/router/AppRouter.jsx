@@ -21,6 +21,10 @@ import CreateChallengePage from "../../pages/challenges/CreateChallengePage";
 import ChallengeDetailsPage from "../../pages/challenges/ChallengeDetailsPage";
 import LeaderboardPage from "../../pages/leaderboard/LeaderboardPage";
 import FocusTimerPage from "../../pages/focus/FocusTimerPage";
+import FriendsAndGroupsPage from "../../pages/friends/FriendsAndGroupsPage";
+import SocialFeedPage from "../../pages/social/SocialFeedPage";
+import AchievementsPage from "../../pages/achievements/AchievementsPage";
+import AnalyticsPage from "../../pages/analytics/AnalyticsPage";
 
 import MainLayout from "../../layouts/MainLayout";
 
@@ -86,6 +90,28 @@ function AppRouter() {
           path="/focus-timer"
           element={<FocusTimerPage />}
           />
+
+          <Route
+          path="/friends-and-groups"
+          element={<FriendsAndGroupsPage />}
+          />
+
+          <Route
+          path="/social-feed"
+          element={<SocialFeedPage />}
+          />
+
+          <Route
+          path="/achievements"
+          element={<AchievementsPage />}
+         />
+
+         <Route
+        path="/analytics"
+        element={<AnalyticsPage />}
+        />
+
+          
 
         </Route>
 

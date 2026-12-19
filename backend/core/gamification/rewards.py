@@ -343,7 +343,6 @@ def _recalculate_user_streak(cursor, user_id):
             current_streak,
             longest_streak,
             last_activity_date,
-            created_at,
             updated_at
         )
         VALUES (
@@ -351,7 +350,6 @@ def _recalculate_user_streak(cursor, user_id):
             %s,
             %s,
             %s,
-            NOW(),
             NOW()
         )
         ON CONFLICT (user_id)
@@ -551,6 +549,78 @@ def _get_existing_streak_bonus(cursor, user_id, local_date):
 
     return int(cursor.fetchone()[0] or 0)
 
+@transaction.atomic
+def award_daily_goal_reward(
+    *,
+    user_id,
+    habit_id,
+    local_date,
+    habit_title,
+):
+    """
+    Award exactly 1 XP when a daily habit goal is completed.
+
+    The unique database index prevents duplicate rewards
+    for the same user, habit and date.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+    habit_id = _parse_uuid(habit_id, "habit_id")
+
+    metadata = json.dumps(
+        {
+            "habit_id": str(habit_id),
+            "goal_type": "daily",
+        },
+        ensure_ascii=False,
+    )
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO public.xp_transactions (
+                user_id,
+                amount,
+                transaction_type,
+                source_id,
+                source_date,
+                description,
+                metadata,
+                created_by,
+                status
+            )
+            VALUES (
+                %s,
+                1,
+                'daily_goal_reward',
+                %s,
+                %s,
+                %s,
+                %s::jsonb,
+                NULL,
+                'awarded'
+            )
+            ON CONFLICT (
+                user_id,
+                source_id,
+                source_date
+            )
+            WHERE transaction_type = 'daily_goal_reward'
+            DO NOTHING
+            RETURNING amount
+            """,
+            [
+                user_id,
+                habit_id,
+                local_date,
+                f"پاداش تکمیل هدف روزانه: {habit_title}",
+                metadata,
+            ],
+        )
+
+        row = cursor.fetchone()
+
+    return int(row[0]) if row else 0
 
 @transaction.atomic
 def verify_activity_record(
@@ -785,6 +855,74 @@ def verify_activity_record(
             "streak": streak,
         }
 
+@transaction.atomic
+def register_daily_goal_streak(
+    *,
+    user_id,
+    local_date,
+    activity_created_at,
+):
+    """
+    Register a completed daily goal as a qualifying streak day.
+
+    Updates current and longest streak and awards the daily
+    streak bonus when the streak reaches at least two days.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+
+    with connection.cursor() as cursor:
+
+        # Serialize streak updates for this user.
+        cursor.execute(
+            """
+            SELECT id
+            FROM public.users
+            WHERE id = %s
+            FOR UPDATE
+            """,
+            [user_id],
+        )
+
+        if cursor.fetchone() is None:
+            raise ValueError(
+                "حساب کاربری پیدا نشد."
+            )
+
+        # Insert or update the qualifying activity day.
+        _upsert_streak_day(
+            cursor,
+            user_id=user_id,
+            local_date=local_date,
+            activity_created_at=activity_created_at,
+        )
+
+        # Recalculate current and longest streak.
+        streak = _recalculate_user_streak(
+            cursor,
+            user_id,
+        )
+
+        # Calculate consecutive days ending on this date.
+        streak_length = _get_streak_length_ending_on(
+            cursor,
+            user_id,
+            local_date,
+        )
+
+        # Award the streak bonus once per day.
+        streak_bonus_xp = _award_streak_bonus(
+            cursor,
+            user_id=user_id,
+            local_date=local_date,
+            streak_length=streak_length,
+        )
+
+    return {
+        "streak": streak,
+        "streak_bonus_xp": streak_bonus_xp,
+        "streak_length": streak_length,
+    }
 
 @transaction.atomic
 def refresh_user_streak(user_id):
