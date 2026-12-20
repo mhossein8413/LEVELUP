@@ -6,6 +6,7 @@ from .views import (
     ChallengeDetailAPIView,
     ChallengeJoinAPIView,
     ChallengeLeaveAPIView,
+    ChallengeLeaderboardAPIView
 )
 
 
@@ -44,5 +45,11 @@ urlpatterns = [
         "challenges/<uuid:challenge_id>/",
         ChallengeDetailAPIView.as_view(),
         name="challenge-detail",
+    ),
+
+    path(
+    "challenges/<uuid:challenge_id>/leaderboard/",
+    ChallengeLeaderboardAPIView.as_view(),
+    name="challenge-leaderboard",
     ),
 ]

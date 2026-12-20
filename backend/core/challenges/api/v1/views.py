@@ -14,6 +14,7 @@ from challenges.services import (
     get_challenge_detail,
     join_challenge,
     leave_challenge,
+    get_challenge_leaderboard,
 )
 
 logger = logging.getLogger(__name__)
@@ -375,6 +376,62 @@ class ChallengeLeaveAPIView(APIView):
                 {
                     "success": False,
                     "message": "خطایی هنگام خروج از چالش رخ داد.",
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+class ChallengeLeaderboardAPIView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, challenge_id):
+
+        try:
+            result = get_challenge_leaderboard(
+                user_id=request.user.pk,
+                challenge_id=challenge_id,
+                page=request.query_params.get("page", 1),
+                page_size=request.query_params.get("page_size", 20),
+            )
+
+            if result is None:
+                return Response(
+                    {
+                        "success": False,
+                        "message": "چالش موردنظر یافت نشد یا اجازه مشاهده آن را ندارید.",
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "رتبه‌بندی چالش با موفقیت دریافت شد.",
+                    **result,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        except ValueError as exc:
+
+            return Response(
+                {
+                    "success": False,
+                    "message": str(exc),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Failed to retrieve challenge leaderboard."
+            )
+
+            return Response(
+                {
+                    "success": False,
+                    "message": "خطایی هنگام دریافت رتبه‌بندی چالش رخ داد.",
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )

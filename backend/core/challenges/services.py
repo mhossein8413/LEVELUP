@@ -673,6 +673,8 @@ def get_public_challenges(
 
     with connection.cursor() as cursor:
 
+        _sync_challenge_status(cursor)
+
         # Total matching challenges.
         cursor.execute(
             f"""
@@ -801,6 +803,8 @@ def get_my_challenges(
 
     with connection.cursor() as cursor:
 
+        _sync_challenge_status(cursor)
+
         cursor.execute(
             f"""
             SELECT COUNT(*)
@@ -862,6 +866,14 @@ def get_my_challenges(
 
             participant = cursor.fetchone()
 
+            progress = _get_participant_progress(
+            cursor,
+            challenge_id=row[0],
+            user_id=user_id,)
+
+            if progress:
+                challenge.update(progress)
+
             if participant:
                 challenge["participant_status"] = participant[0]
                 challenge["joined_at"] = _serialize_datetime(
@@ -906,15 +918,18 @@ def get_my_challenges(
 
 def get_challenge_detail(*, user_id, challenge_id):
     """
-    Retrieve a challenge detail.
-    Private and invite-only challenges are visible only to their
-    creator or users with a participation/invitation record.
+    Retrieve challenge details and the authenticated user's progress.
     """
 
     user_id = _parse_uuid(user_id, "user_id")
     challenge_id = _parse_uuid(challenge_id, "challenge_id")
 
     with connection.cursor() as cursor:
+
+        _sync_challenge_status(
+            cursor,
+            challenge_id=challenge_id,
+        )
 
         challenge = _get_challenge_by_id(
             cursor=cursor,
@@ -943,23 +958,44 @@ def get_challenge_detail(*, user_id, challenge_id):
 
         participant = cursor.fetchone()
 
-    is_creator = (
-        str(challenge["creator"]["id"]) == user_id
+        participant_status = (
+            participant[0]
+            if participant
+            else None
+        )
+
+        is_creator = (
+            str(challenge["creator"]["id"]) == user_id
+        )
+
+        # Private and invite-only challenges must not be
+        # visible to unrelated users.
+        if (
+            challenge["visibility"] != "public"
+            and not is_creator
+            and participant is None
+        ):
+            return None
+
+        progress = _get_participant_progress(
+            cursor,
+            challenge_id=challenge_id,
+            user_id=user_id,
+        )
+
+    now = timezone.now()
+
+    start_at = datetime.fromisoformat(
+        challenge["start_at"]
     )
 
-    # Do not expose private/invite-only challenge details
-    # to users who have no relation to the challenge.
-    if (
-        challenge["visibility"] != "public"
-        and not is_creator
-        and participant is None
-    ):
-        return None
+    join_deadline = datetime.fromisoformat(
+        challenge["join_deadline"]
+    )
 
-    participant_status = (
-        participant[0]
-        if participant
-        else None
+    is_joined = participant_status in (
+        "active",
+        "completed",
     )
 
     challenge["is_creator"] = is_creator
@@ -977,16 +1013,6 @@ def get_challenge_detail(*, user_id, challenge_id):
         else None
     )
 
-    now = timezone.now()
-
-    start_at = datetime.fromisoformat(
-        challenge["start_at"]
-    )
-
-    join_deadline = datetime.fromisoformat(
-        challenge["join_deadline"]
-    )
-
     can_join_visibility = (
         challenge["visibility"] == "public"
         or (
@@ -998,23 +1024,38 @@ def get_challenge_detail(*, user_id, challenge_id):
     challenge["can_join"] = (
         can_join_visibility
         and challenge["status"] == "open"
-        and not challenge["is_joined"]
+        and not is_joined
         and not challenge["is_full"]
         and start_at > now
         and join_deadline > now
     )
 
     challenge["can_leave"] = (
-    not is_creator
-    and participant_status == "active"
-    and challenge["status"] == "open"
-    and start_at > now)
+        not is_creator
+        and participant_status == "active"
+        and challenge["status"] == "open"
+        and start_at > now
+    )
 
-    # Progress is intentionally not fabricated here.
-    # It will be calculated by the challenge scoring algorithm.
-    challenge["progress_percent"] = None
-    challenge["current_day"] = None
-    challenge["today_status_label"] = None
+    if progress:
+        challenge.update(progress)
+
+    else:
+        challenge.update(
+            {
+                "progress_percent": None,
+                "current_day": None,
+                "completed_days": 0,
+                "activity_count": 0,
+                "score": 0,
+                "completed_day_numbers": [],
+                "current_day_activity_count": 0,
+                "today_status_label": None,
+                "remaining_days": None,
+                "last_activity_at": None,
+                "is_completed": False,
+            }
+        )
 
     return challenge
 
@@ -1034,6 +1075,9 @@ def join_challenge(*, user_id, challenge_id):
     with transaction.atomic():
 
         with connection.cursor() as cursor:
+            _sync_challenge_status(
+            cursor,
+            challenge_id=challenge_id,)
 
             cursor.execute(
                 """
@@ -1233,6 +1277,10 @@ def leave_challenge(*, user_id, challenge_id):
 
         with connection.cursor() as cursor:
 
+            _sync_challenge_status(
+            cursor,
+            challenge_id=challenge_id,)
+
             # Lock challenge row.
             cursor.execute(
                 """
@@ -1325,3 +1373,534 @@ def leave_challenge(*, user_id, challenge_id):
     challenge["can_leave"] = False
 
     return challenge
+
+def _sync_challenge_status(cursor, challenge_id=None):
+    """
+    Synchronize challenge lifecycle status with its timeline.
+
+    open -> active   when start_at is reached
+    open/active -> completed when end_at is reached
+    """
+
+    query = """
+        UPDATE public.challenges
+        SET status = CASE
+            WHEN end_at <= CURRENT_TIMESTAMP
+                THEN 'completed'
+            ELSE 'active'
+        END
+        WHERE status IN ('open', 'active')
+          AND (
+                end_at <= CURRENT_TIMESTAMP
+                OR (
+                    start_at <= CURRENT_TIMESTAMP
+                    AND end_at > CURRENT_TIMESTAMP
+                )
+          )
+    """
+
+    params = []
+
+    if challenge_id is not None:
+        query += " AND id = %s"
+        params.append(challenge_id)
+
+    cursor.execute(query, params)
+
+
+def _calculate_challenge_progress_fields(
+    *,
+    start_at,
+    end_at,
+    challenge_status,
+    duration_days,
+    completed_days,
+    activity_count,
+    current_day_activity_count,
+    completed_day_numbers,
+    last_activity_at,
+    participant_status,
+):
+    """
+    Convert the activity aggregates into API progress fields.
+
+    A challenge day is a 24-hour period starting at challenge.start_at.
+    """
+
+    now = timezone.now()
+
+    if now < start_at:
+        current_day = 0
+    else:
+        elapsed_seconds = (now - start_at).total_seconds()
+
+        current_day = min(
+            int(elapsed_seconds // 86400) + 1,
+            duration_days,
+        )
+
+    completed_days = min(
+        int(completed_days or 0),
+        duration_days,
+    )
+
+    activity_count = int(activity_count or 0)
+    current_day_activity_count = int(
+        current_day_activity_count or 0
+    )
+
+    progress_percent = round(
+        (completed_days / duration_days) * 100,
+        2,
+    ) if duration_days else 0
+
+    if now < start_at:
+        today_status_label = "چالش هنوز شروع نشده است."
+
+    elif now >= end_at or challenge_status == "completed":
+        today_status_label = "چالش به پایان رسیده است."
+
+    elif current_day_activity_count > 0:
+        today_status_label = "فعالیت این روز ثبت شده است."
+
+    else:
+        today_status_label = "هنوز فعالیتی برای این روز ثبت نشده است."
+
+    is_completed = (
+        challenge_status == "completed"
+        and completed_days >= duration_days
+    )
+
+    return {
+        "participant_status": participant_status,
+        "duration_days": duration_days,
+        "current_day": current_day,
+        "completed_days": completed_days,
+        "progress_percent": min(progress_percent, 100),
+        "activity_count": activity_count,
+        "score": completed_days,
+        "completed_day_numbers": (
+            [int(day) for day in completed_day_numbers]
+            if completed_day_numbers
+            else []
+        ),
+        "current_day_activity_count": current_day_activity_count,
+        "today_status_label": today_status_label,
+        "remaining_days": max(duration_days - current_day, 0),
+        "last_activity_at": (
+            last_activity_at.isoformat()
+            if last_activity_at
+            else None
+        ),
+        "is_completed": is_completed,
+    }
+
+
+def _get_participant_progress(
+    cursor,
+    *,
+    challenge_id,
+    user_id,
+):
+    """
+    Calculate one participant's progress using completed activities
+    belonging to the challenge category.
+
+    A completed activity contributes to the challenge only when:
+    - Its activity type belongs to the challenge category.
+    - Its event timestamp is within the challenge timeline.
+    - It was recorded after the participant joined.
+    """
+
+    cursor.execute(
+        """
+        SELECT
+            cp.status,
+            cp.joined_at,
+
+            c.start_at,
+            c.end_at,
+            c.status,
+
+            GREATEST(
+                CEIL(
+                    EXTRACT(EPOCH FROM (c.end_at - c.start_at))
+                    / 86400.0
+                )::INTEGER,
+                1
+            ) AS duration_days,
+
+            COALESCE(progress.completed_days, 0),
+            COALESCE(progress.activity_count, 0),
+            COALESCE(progress.current_day_activity_count, 0),
+            COALESCE(
+                progress.completed_day_numbers,
+                ARRAY[]::INTEGER[]
+            ),
+            progress.last_activity_at
+
+        FROM public.challenge_participants AS cp
+
+        INNER JOIN public.challenges AS c
+            ON c.id = cp.challenge_id
+
+        LEFT JOIN LATERAL (
+            SELECT
+                COUNT(DISTINCT events.day_number)::INTEGER
+                    AS completed_days,
+
+                COUNT(*)::INTEGER
+                    AS activity_count,
+
+                COUNT(*) FILTER (
+                    WHERE events.day_number = (
+                        GREATEST(
+                            FLOOR(
+                                EXTRACT(
+                                    EPOCH FROM (
+                                        CURRENT_TIMESTAMP - c.start_at
+                                    )
+                                ) / 86400.0
+                            )::INTEGER + 1,
+                            1
+                        )
+                    )
+                )::INTEGER AS current_day_activity_count,
+
+                ARRAY_AGG(
+                    DISTINCT events.day_number
+                    ORDER BY events.day_number
+                ) AS completed_day_numbers,
+
+                MAX(events.event_at) AS last_activity_at
+
+            FROM (
+                SELECT
+                    COALESCE(
+                        ar.end_at,
+                        ar.start_at,
+                        ar.created_at
+                    ) AS event_at,
+
+                    FLOOR(
+                        EXTRACT(
+                            EPOCH FROM (
+                                COALESCE(
+                                    ar.end_at,
+                                    ar.start_at,
+                                    ar.created_at
+                                ) - c.start_at
+                            )
+                        ) / 86400.0
+                    )::INTEGER + 1 AS day_number
+
+                FROM public.activity_records AS ar
+
+                INNER JOIN public.activity_types AS at
+                    ON at.id = ar.activity_type_id
+
+                WHERE ar.user_id = cp.user_id
+                  AND at.category_id = c.category_id
+                  AND ar.status = 'completed'
+
+                  AND COALESCE(
+                        ar.end_at,
+                        ar.start_at,
+                        ar.created_at
+                  ) >= GREATEST(
+                        COALESCE(cp.joined_at, c.start_at),
+                        c.start_at
+                  )
+
+                  AND COALESCE(
+                        ar.end_at,
+                        ar.start_at,
+                        ar.created_at
+                  ) <= LEAST(
+                        c.end_at,
+                        CURRENT_TIMESTAMP
+                  )
+            ) AS events
+
+        ) AS progress ON TRUE
+
+        WHERE cp.challenge_id = %s
+          AND cp.user_id = %s
+        """,
+        [
+            challenge_id,
+            user_id,
+        ],
+    )
+
+    row = cursor.fetchone()
+
+    if row is None:
+        return None
+
+    (
+        participant_status,
+        joined_at,
+        start_at,
+        end_at,
+        challenge_status,
+        duration_days,
+        completed_days,
+        activity_count,
+        current_day_activity_count,
+        completed_day_numbers,
+        last_activity_at,
+    ) = row
+
+    result = _calculate_challenge_progress_fields(
+        start_at=start_at,
+        end_at=end_at,
+        challenge_status=challenge_status,
+        duration_days=int(duration_days),
+        completed_days=completed_days,
+        activity_count=activity_count,
+        current_day_activity_count=current_day_activity_count,
+        completed_day_numbers=completed_day_numbers,
+        last_activity_at=last_activity_at,
+        participant_status=participant_status,
+    )
+
+    result["joined_at"] = (
+        _serialize_datetime(joined_at)
+        if joined_at
+        else None
+    )
+
+    return result
+
+
+def get_challenge_leaderboard(
+    *,
+    user_id,
+    challenge_id,
+    page=1,
+    page_size=20,
+):
+    """
+    Retrieve the challenge leaderboard.
+
+    Users who disabled show_on_leaderboard are hidden from other users.
+    The authenticated user can still see their own ranking.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(
+        challenge_id,
+        "challenge_id",
+    )
+
+    page = _parse_integer(
+        page,
+        "page",
+        minimum=1,
+    )
+
+    page_size = _parse_integer(
+        page_size,
+        "page_size",
+        minimum=1,
+        maximum=50,
+    )
+
+    # Check that the challenge exists and is visible to this user.
+    challenge = get_challenge_detail(
+        user_id=user_id,
+        challenge_id=challenge_id,
+    )
+
+    if challenge is None:
+        return None
+
+    participants = []
+
+    with connection.cursor() as cursor:
+
+        _sync_challenge_status(
+            cursor,
+            challenge_id=challenge_id,
+        )
+
+        cursor.execute(
+            """
+            SELECT
+                cp.user_id,
+                cp.status,
+                cp.joined_at,
+
+                COALESCE(
+                    pref.show_on_leaderboard,
+                    FALSE
+                ) AS show_on_leaderboard,
+
+                CASE
+                    WHEN COALESCE(
+                        pref.show_on_leaderboard,
+                        FALSE
+                    ) = TRUE
+                    THEN COALESCE(
+                        NULLIF(BTRIM(up.display_name), ''),
+                        NULLIF(
+                            BTRIM(
+                                CONCAT_WS(
+                                    ' ',
+                                    u.first_name,
+                                    u.last_name
+                                )
+                            ),
+                            ''
+                        ),
+                        u.username
+                    )
+
+                    ELSE 'شما'
+                END AS display_name,
+
+                CASE
+                    WHEN COALESCE(
+                        pref.show_on_leaderboard,
+                        FALSE
+                    ) = TRUE
+                    THEN up.avatar_url
+
+                    ELSE NULL
+                END AS avatar_url
+
+            FROM public.challenge_participants AS cp
+
+            INNER JOIN public.users AS u
+                ON u.id = cp.user_id
+
+            LEFT JOIN public.user_profiles AS up
+                ON up.user_id = cp.user_id
+
+            LEFT JOIN public.user_preferences AS pref
+                ON pref.user_id = cp.user_id
+
+            WHERE cp.challenge_id = %s
+              AND cp.status IN ('active', 'completed')
+
+            ORDER BY cp.joined_at ASC
+            """,
+            [challenge_id],
+        )
+
+        participant_rows = cursor.fetchall()
+
+        for row in participant_rows:
+
+            participant_user_id = str(row[0])
+            participant_status = row[1]
+            joined_at = row[2]
+            show_on_leaderboard = row[3]
+            display_name = row[4]
+            avatar_url = row[5]
+
+            is_me = participant_user_id == user_id
+
+            if not show_on_leaderboard and not is_me:
+                continue
+
+            progress = _get_participant_progress(
+                cursor,
+                challenge_id=challenge_id,
+                user_id=participant_user_id,
+            )
+
+            if progress is None:
+                continue
+
+            participants.append(
+                {
+                    "user": {
+                        "id": participant_user_id,
+                        "display_name": display_name,
+                        "avatar_url": avatar_url,
+                    },
+                    "participant_status": participant_status,
+                    "joined_at": _serialize_datetime(joined_at),
+                    "is_me": is_me,
+                    **progress,
+                }
+            )
+
+    # Primary ranking criterion: number of completed challenge days.
+    # Activity count and last activity are display-order tie breakers only.
+    participants.sort(
+        key=lambda item: (
+            -item["score"],
+            -item["activity_count"],
+            item["last_activity_at"] or "",
+            item["joined_at"] or "",
+        )
+    )
+
+    # Dense ranking: equal scores share the same rank.
+    current_rank = 0
+    previous_score = None
+
+    for participant in participants:
+
+        score = participant["score"]
+
+        if score != previous_score:
+            current_rank += 1
+            previous_score = score
+
+        participant["rank"] = current_rank
+
+    total_count = len(participants)
+
+    total_pages = (
+        ceil(total_count / page_size)
+        if total_count
+        else 0
+    )
+
+    offset = (page - 1) * page_size
+
+    paginated_participants = participants[
+        offset:offset + page_size
+    ]
+
+    my_result = next(
+        (
+            item
+            for item in participants
+            if item["is_me"]
+        ),
+        None,
+    )
+
+    return {
+        "challenge_id": challenge_id,
+        "count": total_count,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "next_page": (
+            page + 1
+            if page < total_pages
+            else None
+        ),
+        "previous_page": (
+            page - 1
+            if page > 1
+            else None
+        ),
+        "my_rank": (
+            my_result["rank"]
+            if my_result
+            else None
+        ),
+        "my_score": (
+            my_result["score"]
+            if my_result
+            else None
+        ),
+        "leaderboard": paginated_participants,
+    }
