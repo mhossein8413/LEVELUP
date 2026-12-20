@@ -1833,13 +1833,6 @@ ALLOWED_ACTIVITY_RECORD_STATUSES = {
     "cancelled",
 }
 
-ALLOWED_VERIFICATION_STATUSES = {
-    "pending",
-    "approved",
-    "rejected",
-}
-
-
 def _parse_page_number(value, field_name, maximum=None):
     try:
         number = int(value)
@@ -1869,7 +1862,6 @@ def get_habit_activity_history(
     date_from=None,
     date_to=None,
     activity_status=None,
-    verification_status=None,
 ):
     """
     Retrieve paginated activity history for a habit owned by the user.
@@ -1877,7 +1869,6 @@ def get_habit_activity_history(
     Optional filters:
     - date_from / date_to
     - activity_status
-    - verification_status
     """
 
     user_id = _parse_uuid(user_id, "user_id")
@@ -1901,10 +1892,6 @@ def get_habit_activity_history(
     if activity_status is not None:
         if activity_status not in ALLOWED_ACTIVITY_RECORD_STATUSES:
             raise ValueError("وضعیت فعالیت معتبر نیست.")
-
-    if verification_status is not None:
-        if verification_status not in ALLOWED_VERIFICATION_STATUSES:
-            raise ValueError("وضعیت تأیید فعالیت معتبر نیست.")
 
     # Verify habit ownership.
     with connection.cursor() as cursor:
@@ -1941,12 +1928,6 @@ def get_habit_activity_history(
         conditions.append("ar.status = %s")
         params.append(activity_status)
 
-    if verification_status is not None:
-        conditions.append(
-            "ar.verification_status = %s"
-        )
-        params.append(verification_status)
-
     where_clause = " AND ".join(conditions)
 
     # Count matching records.
@@ -1979,7 +1960,6 @@ def get_habit_activity_history(
                 ar.outcome,
                 ar.source,
                 ar.status,
-                ar.verification_status,
                 ar.note,
                 ar.local_date,
                 ar.created_at,
@@ -2012,51 +1992,50 @@ def get_habit_activity_history(
 
     for row in rows:
         activities.append(
-            {
-                "id": str(row[0]),
-                "title": row[1],
+    {
+        "id": str(row[0]),
+        "title": row[1],
 
-                "start_at": (
-                    row[2].isoformat()
-                    if row[2]
-                    else None
-                ),
+        "start_at": (
+            row[2].isoformat()
+            if row[2]
+            else None
+        ),
 
-                "end_at": (
-                    row[3].isoformat()
-                    if row[3]
-                    else None
-                ),
+        "end_at": (
+            row[3].isoformat()
+            if row[3]
+            else None
+        ),
 
-                "duration_seconds": (
-                    int(row[4])
-                    if row[4] is not None
-                    else None
-                ),
+        "duration_seconds": (
+            int(row[4])
+            if row[4] is not None
+            else None
+        ),
 
-                "quantity": (
-                    float(row[5])
-                    if row[5] is not None
-                    else None
-                ),
+        "quantity": (
+            float(row[5])
+            if row[5] is not None
+            else None
+        ),
 
-                "unit": row[6],
-                "outcome": row[7],
-                "source": row[8],
-                "status": row[9],
-                "verification_status": row[10],
-                "note": row[11],
-                "local_date": row[12].isoformat(),
-                "created_at": row[13].isoformat(),
+        "unit": row[6],
+        "outcome": row[7],
+        "source": row[8],
+        "status": row[9],
+        "note": row[10],
+        "local_date": row[11].isoformat(),
+        "created_at": row[12].isoformat(),
 
-                "activity_type": {
-                    "id": str(row[14]),
-                    "name": row[15],
-                    "tracking_mode": row[16],
-                    "default_unit": row[17],
-                },
-            }
-        )
+        "activity_type": {
+            "id": str(row[13]),
+            "name": row[14],
+            "tracking_mode": row[15],
+            "default_unit": row[16],
+        },
+    }
+)
 
     total_pages = (
         (total_count + page_size - 1) // page_size
@@ -2094,7 +2073,6 @@ def get_habit_activity_history(
                 else None
             ),
             "status": activity_status,
-            "verification_status": verification_status,
         },
 
         "activities": activities,
@@ -2542,49 +2520,114 @@ def get_weekly_habit_matrix(user_id, week_of=None):
             )
 
             # Determine daily goal progress.
+                        # Determine daily goal progress.
             progress_percent = None
             is_target_reached = None
+
+            goal_direction = habit["goal_direction"]
+
+            has_activity = (
+                completed_count > 0
+                or in_progress_count > 0
+            )
 
             units_match = (
                 current_value_unit == goal_unit
             )
 
-            if (
-                goal
-                and habit["goal_direction"] in (
-                    "increase",
-                    "maintain",
-                )
-                and target_value > 0
-                and units_match
-            ):
-                progress_percent = round(
-                    min(
-                        (current_value / target_value) * 100,
-                        100,
-                    ),
-                    2,
-                )
+            if goal and is_scheduled:
 
-                is_target_reached = (
-                    current_value >= target_value
-                )
+                # Increase / Maintain:
+                # The recorded value must reach or exceed the target.
+                if (
+                    goal_direction in ("increase", "maintain")
+                    and target_value > 0
+                    and units_match
+                ):
+                    progress_percent = round(
+                        min(
+                            (current_value / target_value) * 100,
+                            100,
+                        ),
+                        2,
+                    )
+
+                    is_target_reached = (
+                        current_value >= target_value
+                    )
+
+                # Decrease:
+                # The recorded value must stay at or below the target.
+                elif (
+                    goal_direction == "decrease"
+                    and target_value > 0
+                    and units_match
+                ):
+                    # On the current day, do not evaluate an empty
+                    # record set as success before the day is over.
+                    if current_date < today or has_activity:
+
+                        is_target_reached = (
+                            current_value <= target_value
+                        )
+
+                        if is_target_reached:
+                            progress_percent = 100.0
+
+                        elif current_value > 0:
+                            progress_percent = round(
+                                (
+                                    target_value
+                                    / current_value
+                                ) * 100,
+                                2,
+                            )
+
+                # Avoid:
+                # Any recorded activity means the avoidance goal
+                # was broken. A day without activity is successful
+                # only after that day has ended.
+                elif goal_direction == "avoid":
+
+                    if has_activity:
+                        is_target_reached = False
+
+                    elif current_date < today:
+                        is_target_reached = True
 
             # Determine cell status.
             if not is_active_on_date:
                 cell_status = "not_active"
 
+            elif current_date > today:
+                cell_status = (
+                    "not_scheduled"
+                    if not is_scheduled
+                    else "upcoming"
+                )
+
+            elif (
+                goal
+                and goal_direction == "avoid"
+                and has_activity
+            ):
+                cell_status = "missed"
+
+            elif (
+                goal
+                and goal_direction == "decrease"
+                and is_target_reached is False
+            ):
+                cell_status = "missed"
+
             elif is_target_reached is True:
                 cell_status = "completed"
 
-            elif completed_count > 0 or in_progress_count > 0:
+            elif has_activity:
                 cell_status = "in_progress"
 
             elif not is_scheduled:
                 cell_status = "not_scheduled"
-
-            elif current_date > today:
-                cell_status = "upcoming"
 
             elif current_date == today:
                 cell_status = "pending"
@@ -2709,7 +2752,6 @@ def get_monthly_habit_heatmap(user_id, month=None):
 
     Future dates are not evaluated.
     Activities are counted based on status='completed',
-    regardless of verification_status.
     """
 
     user_id = _parse_uuid(user_id, "user_id")

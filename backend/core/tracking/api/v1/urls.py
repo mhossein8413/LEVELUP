@@ -1,9 +1,6 @@
 from django.urls import path
 
-from .views import (
-    ActivityRecordCreateView,
-    ActivityRecordVerificationView,
-)
+from .views import ActivityRecordCreateView
 
 
 urlpatterns = [
@@ -11,11 +8,5 @@ urlpatterns = [
         "activities/",
         ActivityRecordCreateView.as_view(),
         name="activity-create",
-    ),
-
-    path(
-        "activities/<uuid:activity_id>/verification/",
-        ActivityRecordVerificationView.as_view(),
-        name="activity-verification",
     ),
 ]

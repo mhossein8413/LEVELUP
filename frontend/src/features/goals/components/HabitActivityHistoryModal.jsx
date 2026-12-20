@@ -50,21 +50,6 @@ const ACTIVITY_STATUS = {
   },
 };
 
-const VERIFICATION_STATUS = {
-  pending: {
-    label: "در انتظار تأیید",
-    className: "bg-amber-50 text-amber-700",
-  },
-  approved: {
-    label: "تأییدشده",
-    className: "bg-emerald-50 text-emerald-700",
-  },
-  rejected: {
-    label: "ردشده",
-    className: "bg-red-50 text-red-700",
-  },
-};
-
 const OUTCOMES = {
   success: {
     label: "موفق",
@@ -599,10 +584,6 @@ function ActivityHistoryCard({ activity }) {
     ACTIVITY_STATUS[activity.status]
   );
 
-  const verificationStatus = getBadge(
-    VERIFICATION_STATUS[activity.verification_status]
-  );
-
   const outcome = getBadge(
     OUTCOMES[activity.outcome]
   );
@@ -746,11 +727,6 @@ function ActivityHistoryCard({ activity }) {
         </span>
 
 
-        <span className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${verificationStatus.className}`}>
-          {verificationStatus.label}
-        </span>
-
-
         <span className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${outcome.className}`}>
           نتیجه: {outcome.label}
         </span>
@@ -802,7 +778,6 @@ export default function HabitActivityHistoryModal({
     date_from: "",
     date_to: "",
     status: "",
-    verification_status: "",
   });
 
   const [appliedFilters, setAppliedFilters] = useState({});
@@ -887,7 +862,6 @@ export default function HabitActivityHistoryModal({
       date_from: "",
       date_to: "",
       status: "",
-      verification_status: "",
     };
 
     setDraftFilters(emptyFilters);
@@ -902,7 +876,7 @@ export default function HabitActivityHistoryModal({
 
   /* =========================================
      Pagination
-========================================= */
+  ========================================= */
 
   const goToPreviousPage = () => {
     if (pagination.previous_page) {
@@ -928,7 +902,7 @@ export default function HabitActivityHistoryModal({
 
   /* =========================================
      Render
-========================================= */
+  ========================================= */
 
   return (
     <div
@@ -1043,9 +1017,9 @@ export default function HabitActivityHistoryModal({
             </div>
 
 
-            {/* Status filters */}
+            {/* Activity Status Filter */}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3">
 
               <div>
 
@@ -1079,48 +1053,6 @@ export default function HabitActivityHistoryModal({
 
                   <option value="cancelled">
                     لغوشده
-                  </option>
-
-                </select>
-
-              </div>
-
-
-              <div>
-
-                <label
-                  htmlFor="history-verification-status"
-                  className="mb-2 block text-xs font-semibold text-slate-500"
-                >
-                  وضعیت تأیید
-                </label>
-
-                <select
-                  id="history-verification-status"
-                  value={draftFilters.verification_status}
-                  onChange={(event) =>
-                    handleFilterChange(
-                      "verification_status",
-                      event.target.value
-                    )
-                  }
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-                >
-
-                  <option value="">
-                    همه وضعیت‌ها
-                  </option>
-
-                  <option value="pending">
-                    در انتظار تأیید
-                  </option>
-
-                  <option value="approved">
-                    تأییدشده
-                  </option>
-
-                  <option value="rejected">
-                    ردشده
                   </option>
 
                 </select>

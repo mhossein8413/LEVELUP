@@ -2,13 +2,31 @@ import json
 from datetime import timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from decimal import Decimal
 
 from django.db import connection, transaction
 from django.utils import timezone
 
 
-ACTIVITY_REWARD_RULE = "activity_completed"
 STREAK_BONUS_RULE = "daily_streak_bonus"
+
+DAILY_GOAL_DURATION_UNIT_FACTORS = {
+    "second": 1,
+    "seconds": 1,
+    "sec": 1,
+    "s": 1,
+    "ثانیه": 1,
+    "minute": 60,
+    "minutes": 60,
+    "min": 60,
+    "mins": 60,
+    "دقیقه": 60,
+    "hour": 3600,
+    "hours": 3600,
+    "hr": 3600,
+    "h": 3600,
+    "ساعت": 3600,
+}
 
 
 def _parse_uuid(value, field_name):
@@ -75,118 +93,6 @@ def _get_reward_rule(cursor, rule_code):
     }
 
 
-def _award_activity_xp(
-    cursor,
-    *,
-    user_id,
-    activity_id,
-    activity_title,
-    local_date,
-):
-    """
-    Award XP for one approved activity.
-
-    The daily cap applies to activity rewards only.
-    """
-
-    rule = _get_reward_rule(
-        cursor,
-        ACTIVITY_REWARD_RULE,
-    )
-
-    if rule is None:
-        return 0
-
-    requested_xp = rule["xp_amount"]
-    daily_cap = rule["daily_xp_cap"]
-
-    cursor.execute(
-        """
-        SELECT COALESCE(SUM(amount), 0)
-        FROM public.xp_transactions
-        WHERE user_id = %s
-          AND source_date = %s
-          AND transaction_type = 'activity_reward'
-          AND status = 'awarded'
-        """,
-        [user_id, local_date],
-    )
-
-    already_awarded = int(cursor.fetchone()[0] or 0)
-
-    if daily_cap is not None:
-        remaining_xp = daily_cap - already_awarded
-
-        if remaining_xp <= 0:
-            return 0
-
-        awarded_xp = min(requested_xp, remaining_xp)
-    else:
-        awarded_xp = requested_xp
-
-    if awarded_xp <= 0:
-        return 0
-
-    metadata = json.dumps(
-        {
-            "activity_id": str(activity_id),
-            "requested_xp": requested_xp,
-            "awarded_xp": awarded_xp,
-            "daily_xp_cap": daily_cap,
-        },
-        ensure_ascii=False,
-    )
-
-    cursor.execute(
-        """
-        INSERT INTO public.xp_transactions (
-            user_id,
-            amount,
-            transaction_type,
-            source_id,
-            source_date,
-            description,
-            metadata,
-            created_by,
-            rule_code,
-            status,
-            activity_record_id
-        )
-        VALUES (
-            %s,
-            %s,
-            'activity_reward',
-            %s,
-            %s,
-            %s,
-            %s::jsonb,
-            NULL,
-            %s,
-            'awarded',
-            %s
-        )
-        ON CONFLICT (user_id, activity_record_id)
-            WHERE transaction_type = 'activity_reward'
-        DO NOTHING
-        RETURNING amount
-        """,
-        [
-            user_id,
-            awarded_xp,
-            activity_id,
-            local_date,
-            f"پاداش فعالیت تأییدشده: {activity_title}",
-            metadata,
-            ACTIVITY_REWARD_RULE,
-            activity_id,
-        ],
-    )
-
-    row = cursor.fetchone()
-
-    return int(row[0]) if row else 0
-
-
 def _upsert_streak_day(
     cursor,
     *,
@@ -195,9 +101,9 @@ def _upsert_streak_day(
     activity_created_at,
 ):
     """
-    Add one qualifying activity to the user's streak day.
+    Add one successfully registered completed activity to the user's streak day.
 
-    This function is called only after an activity is approved.
+    Activities are self-reported and do not require manual approval.
     """
 
     cursor.execute(
@@ -380,8 +286,7 @@ def _recalculate_user_streak(cursor, user_id):
 
 def _get_streak_length_ending_on(cursor, user_id, local_date):
     """
-    Calculate the consecutive streak ending on a specific date.
-    This also supports activities approved after their local date.
+    Calculate the consecutive streak ending on a specific local date.
     """
 
     cursor.execute(
@@ -518,36 +423,121 @@ def _award_streak_bonus(
     return int(row[0]) if row else 0
 
 
-def _get_existing_activity_xp(cursor, user_id, activity_id):
+def _is_daily_goal_completed(
+    cursor,
+    *,
+    user_id,
+    habit_id,
+    local_date,
+):
     cursor.execute(
         """
-        SELECT COALESCE(SUM(amount), 0)
-        FROM public.xp_transactions
-        WHERE user_id = %s
-          AND activity_record_id = %s
-          AND transaction_type = 'activity_reward'
-          AND status = 'awarded'
+        SELECT
+            h.goal_direction,
+            at.tracking_mode,
+            hg.target_value,
+            hg.unit
+        FROM public.habits AS h
+        JOIN public.activity_types AS at
+            ON at.id = h.activity_type_id
+        JOIN public.habit_goals AS hg
+            ON hg.habit_id = h.id
+        WHERE h.id = %s
+          AND h.user_id = %s
+          AND hg.period_type = 'daily'
+          AND hg.valid_from <= %s
+          AND (
+                hg.valid_to IS NULL
+                OR hg.valid_to >= %s
+          )
+        ORDER BY hg.valid_from DESC
+        LIMIT 1
         """,
-        [user_id, activity_id],
+        [
+            habit_id,
+            user_id,
+            local_date,
+            local_date,
+        ],
     )
 
-    return int(cursor.fetchone()[0] or 0)
+    goal = cursor.fetchone()
 
+    if goal is None:
+        return False
 
-def _get_existing_streak_bonus(cursor, user_id, local_date):
+    goal_direction, tracking_mode, target_value, goal_unit = goal
+
+    if target_value is None:
+        return False
+
+    target_value = Decimal(str(target_value))
+
     cursor.execute(
         """
-        SELECT COALESCE(SUM(amount), 0)
-        FROM public.xp_transactions
+        SELECT
+            COUNT(*),
+            COALESCE(SUM(duration_seconds), 0),
+            COALESCE(SUM(quantity), 0),
+            MAX(unit)
+        FROM public.activity_records
         WHERE user_id = %s
-          AND source_date = %s
-          AND transaction_type = 'streak_bonus'
-          AND status = 'awarded'
+          AND habit_id = %s
+          AND local_date = %s
+          AND status = 'completed'
         """,
-        [user_id, local_date],
+        [
+            user_id,
+            habit_id,
+            local_date,
+        ],
     )
 
-    return int(cursor.fetchone()[0] or 0)
+    completed_count, duration_seconds, quantity, recorded_unit = (
+        cursor.fetchone()
+    )
+
+    completed_count = int(completed_count)
+
+    if tracking_mode == "boolean":
+        return (
+            completed_count > 0
+            and Decimal(completed_count) >= target_value
+        )
+
+    # Decrease and avoid require end-of-day evaluation.
+    if goal_direction not in ("increase", "maintain"):
+        return False
+
+    if target_value <= 0:
+        return False
+
+    if tracking_mode == "duration":
+        normalized_unit = (goal_unit or "").strip().lower()
+
+        factor = DAILY_GOAL_DURATION_UNIT_FACTORS.get(
+            normalized_unit
+        )
+
+        if factor is None:
+            return False
+
+        current_value = (
+            Decimal(int(duration_seconds))
+            / Decimal(factor)
+        )
+
+    elif tracking_mode in ("count", "quantity"):
+
+        if recorded_unit != goal_unit:
+            return False
+
+        current_value = Decimal(str(quantity))
+
+    else:
+        return False
+
+    return current_value >= target_value
 
 @transaction.atomic
 def award_daily_goal_reward(
@@ -623,257 +613,36 @@ def award_daily_goal_reward(
     return int(row[0]) if row else 0
 
 @transaction.atomic
-def verify_activity_record(
-    *,
-    activity_id,
-    actor_user_id,
-    decision,
-):
-    """
-    Approve or reject a pending activity.
-
-    Only approved completed activities:
-    - receive activity XP;
-    - count toward the user's streak;
-    - can generate a daily streak bonus.
-
-    Repeated requests are idempotent.
-    """
-
-    activity_id = _parse_uuid(
-        activity_id,
-        "activity_id",
-    )
-
-    actor_user_id = _parse_uuid(
-        actor_user_id,
-        "actor_user_id",
-    )
-
-    decision = str(decision or "").strip().lower()
-
-    if decision not in ("approve", "reject"):
-        raise ValueError(
-            "decision باید approve یا reject باشد."
-        )
-
-    target_verification_status = (
-        "approved"
-        if decision == "approve"
-        else "rejected"
-    )
-
-    with connection.cursor() as cursor:
-
-        cursor.execute(
-            """
-            SELECT
-                id,
-                user_id,
-                title,
-                status,
-                verification_status,
-                local_date,
-                created_at,
-                verified_at
-            FROM public.activity_records
-            WHERE id = %s
-            FOR UPDATE
-            """,
-            [activity_id],
-        )
-
-        activity = cursor.fetchone()
-
-        if activity is None:
-            raise ValueError(
-                "فعالیت موردنظر پیدا نشد."
-            )
-
-        (
-            activity_id,
-            user_id,
-            title,
-            activity_status,
-            current_verification_status,
-            local_date,
-            activity_created_at,
-            existing_verified_at,
-        ) = activity
-
-        if actor_user_id == user_id:
-            raise ValueError(
-                "نمی‌توانید فعالیت خودتان را تأیید یا رد کنید."
-            )
-
-        # A repeated request with the same decision must not
-        # create another XP transaction or increment streak days.
-        if current_verification_status != "pending":
-
-            if current_verification_status != target_verification_status:
-                raise ValueError(
-                    "وضعیت این فعالیت قبلاً تعیین شده و قابل تغییر نیست."
-                )
-
-            if decision == "approve":
-                streak = _recalculate_user_streak(
-                    cursor,
-                    user_id,
-                )
-
-                activity_xp = _get_existing_activity_xp(
-                    cursor,
-                    user_id,
-                    activity_id,
-                )
-
-                streak_bonus_xp = _get_existing_streak_bonus(
-                    cursor,
-                    user_id,
-                    local_date,
-                )
-            else:
-                streak = None
-                activity_xp = 0
-                streak_bonus_xp = 0
-
-            return {
-                "activity_id": str(activity_id),
-                "verification_status": current_verification_status,
-                "verified_at": (
-                    existing_verified_at.isoformat()
-                    if existing_verified_at
-                    else None
-                ),
-                "already_processed": True,
-                "xp": {
-                    "activity": activity_xp,
-                    "streak_bonus": streak_bonus_xp,
-                    "total": activity_xp + streak_bonus_xp,
-                },
-                "streak": streak,
-            }
-
-        if decision == "approve" and activity_status != "completed":
-            raise ValueError(
-                "فقط فعالیت‌های تکمیل‌شده قابل تأیید هستند."
-            )
-
-        cursor.execute(
-            """
-            UPDATE public.activity_records
-            SET
-                verification_status = %s,
-                verified_by = %s,
-                verified_at = NOW()
-            WHERE id = %s
-            RETURNING verified_at
-            """,
-            [
-                target_verification_status,
-                actor_user_id,
-                activity_id,
-            ],
-        )
-
-        verified_at = cursor.fetchone()[0]
-
-        if decision == "reject":
-            return {
-                "activity_id": str(activity_id),
-                "verification_status": "rejected",
-                "verified_at": verified_at.isoformat(),
-                "already_processed": False,
-                "xp": {
-                    "activity": 0,
-                    "streak_bonus": 0,
-                    "total": 0,
-                },
-                "streak": None,
-            }
-
-        # Serialize XP awards for the same user so that
-        # simultaneous approvals cannot exceed the daily cap.
-        cursor.execute(
-            """
-            SELECT id
-            FROM public.users
-            WHERE id = %s
-            FOR UPDATE
-            """,
-            [user_id],
-        )
-
-        if cursor.fetchone() is None:
-            raise ValueError(
-                "حساب کاربری صاحب فعالیت پیدا نشد."
-            )
-
-        activity_xp = _award_activity_xp(
-            cursor,
-            user_id=user_id,
-            activity_id=activity_id,
-            activity_title=title,
-            local_date=local_date,
-        )
-
-        _upsert_streak_day(
-            cursor,
-            user_id=user_id,
-            local_date=local_date,
-            activity_created_at=activity_created_at,
-        )
-
-        streak = _recalculate_user_streak(
-            cursor,
-            user_id,
-        )
-
-        streak_length = _get_streak_length_ending_on(
-            cursor,
-            user_id,
-            local_date,
-        )
-
-        streak_bonus_xp = _award_streak_bonus(
-            cursor,
-            user_id=user_id,
-            local_date=local_date,
-            streak_length=streak_length,
-        )
-
-        return {
-            "activity_id": str(activity_id),
-            "verification_status": "approved",
-            "verified_at": verified_at.isoformat(),
-            "already_processed": False,
-            "xp": {
-                "activity": activity_xp,
-                "streak_bonus": streak_bonus_xp,
-                "total": activity_xp + streak_bonus_xp,
-            },
-            "streak": streak,
-        }
-
-@transaction.atomic
-def register_daily_goal_streak(
+def register_completed_activity_rewards(
     *,
     user_id,
+    activity_id,
+    activity_title,
     local_date,
     activity_created_at,
+    habit_id=None,
+    habit_title=None,
 ):
     """
-    Register a completed daily goal as a qualifying streak day.
+    Register streak progress and goal-completion rewards after
+    a completed activity has been created.
 
-    Updates current and longest streak and awards the daily
-    streak bonus when the streak reaches at least two days.
+    No XP is awarded merely for creating an activity.
+    One XP is awarded only when the daily habit target is reached.
+    Streak bonuses remain a separate reward.
     """
 
     user_id = _parse_uuid(user_id, "user_id")
+    activity_id = _parse_uuid(activity_id, "activity_id")
+
+    if habit_id is not None:
+        habit_id = _parse_uuid(habit_id, "habit_id")
+
+    daily_goal_completed = False
+    daily_goal_xp = 0
 
     with connection.cursor() as cursor:
-
-        # Serialize streak updates for this user.
+        # Serialize rewards and streak updates for this user.
         cursor.execute(
             """
             SELECT id
@@ -885,11 +654,21 @@ def register_daily_goal_streak(
         )
 
         if cursor.fetchone() is None:
-            raise ValueError(
-                "حساب کاربری پیدا نشد."
+            raise ValueError("حساب کاربری پیدا نشد.")
+
+        # Check the accumulated activity records for this habit/date.
+        # Decrease and avoid goals are intentionally excluded here:
+        # they need an end-of-day evaluation before they can be rewarded.
+        if habit_id is not None:
+            daily_goal_completed = _is_daily_goal_completed(
+                cursor,
+                user_id=user_id,
+                habit_id=habit_id,
+                local_date=local_date,
             )
 
-        # Insert or update the qualifying activity day.
+        # A successfully recorded completed activity qualifies the
+        # user's streak immediately; no verification step is involved.
         _upsert_streak_day(
             cursor,
             user_id=user_id,
@@ -897,20 +676,17 @@ def register_daily_goal_streak(
             activity_created_at=activity_created_at,
         )
 
-        # Recalculate current and longest streak.
         streak = _recalculate_user_streak(
             cursor,
             user_id,
         )
 
-        # Calculate consecutive days ending on this date.
         streak_length = _get_streak_length_ending_on(
             cursor,
             user_id,
             local_date,
         )
 
-        # Award the streak bonus once per day.
         streak_bonus_xp = _award_streak_bonus(
             cursor,
             user_id=user_id,
@@ -918,11 +694,32 @@ def register_daily_goal_streak(
             streak_length=streak_length,
         )
 
+    # The unique constraint/index for (user, habit, date) prevents
+    # multiple daily-goal rewards if the goal is reached by later records.
+    if daily_goal_completed:
+        daily_goal_xp = award_daily_goal_reward(
+            user_id=user_id,
+            habit_id=habit_id,
+            local_date=local_date,
+            habit_title=habit_title or activity_title,
+        )
+
+    total_xp = daily_goal_xp + streak_bonus_xp
+
     return {
+        "daily_goal_completed": daily_goal_completed,
         "streak": streak,
-        "streak_bonus_xp": streak_bonus_xp,
         "streak_length": streak_length,
+        "xp": {
+            # Retained as zero for compatibility with callers expecting
+            # the previous response shape. Per-activity XP is disabled.
+            "activity": 0,
+            "daily_goal": daily_goal_xp,
+            "streak_bonus": streak_bonus_xp,
+            "total": total_xp,
+        },
     }
+
 
 @transaction.atomic
 def refresh_user_streak(user_id):

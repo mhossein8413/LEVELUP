@@ -6,8 +6,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 from goals.services import get_habit_schedule_status
 from gamification.rewards import (
-    award_daily_goal_reward,
-    register_daily_goal_streak,
+    register_completed_activity_rewards,
 )
 
 
@@ -17,26 +16,6 @@ ALLOWED_OUTCOMES = {
     "failure",
     "neutral",
 }
-
-
-DAILY_GOAL_DURATION_UNIT_FACTORS = {
-    "second": 1,
-    "seconds": 1,
-    "sec": 1,
-    "s": 1,
-    "ثانیه": 1,
-    "minute": 60,
-    "minutes": 60,
-    "min": 60,
-    "mins": 60,
-    "دقیقه": 60,
-    "hour": 3600,
-    "hours": 3600,
-    "hr": 3600,
-    "h": 3600,
-    "ساعت": 3600,
-}
-
 
 def _parse_uuid(value, field_name):
     try:
@@ -313,158 +292,6 @@ Boolean activities are represented by a completed record.
         "نوع اندازه‌گیری فعالیت پشتیبانی نمی‌شود."
     )
 
-
-def _is_daily_goal_completed(
-    *,
-    user_id,
-    habit_id,
-    local_date,
-):
-    """
-Check whether today's completed activities have reached
-
-the active daily goal of a habit.
-
-Pending verification records are included, matching
-
-the existing dashboard and heatmap calculations.
-
-Immediate rewards are supported for:
-
-- increase
-
-- maintain
-
-- boolean
-
-Decrease and avoid goals require end-of-day evaluation.
-"""
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-SELECT
-
-    h.goal_direction,
-
-    at.tracking_mode,
-
-    hg.target_value,
-
-    hg.unit
-
-FROM public.habits AS h
-
-JOIN public.activity_types AS at
-
-    ON at.id = h.activity_type_id
-
-JOIN public.habit_goals AS hg
-
-    ON hg.habit_id = h.id
-
-WHERE h.id = %s
-
-  AND h.user_id = %s
-
-  AND hg.period_type = 'daily'
-
-  AND hg.valid_from <= %s
-
-  AND (
-
-        hg.valid_to IS NULL
-
-        OR hg.valid_to >= %s
-
-  )
-
-ORDER BY hg.valid_from DESC
-
-LIMIT 1
-""",
-            [
-                habit_id,
-                user_id,
-                local_date,
-                local_date,
-            ],
-        )
-        goal = cursor.fetchone()
-        if goal is None:
-            return False
-        (
-            goal_direction,
-            tracking_mode,
-            target_value,
-            goal_unit,
-        ) = goal
-        cursor.execute(
-            """
-SELECT
-
-    COUNT(*),
-
-    COALESCE(SUM(duration_seconds), 0),
-
-    COALESCE(SUM(quantity), 0),
-
-    MAX(unit)
-
-FROM public.activity_records
-
-WHERE user_id = %s
-
-  AND habit_id = %s
-
-  AND local_date = %s
-
-  AND status = 'completed'
-""",
-            [
-                user_id,
-                habit_id,
-                local_date,
-            ],
-        )
-        activity = cursor.fetchone()
-    (
-        completed_count,
-        duration_seconds,
-        quantity,
-        recorded_unit,
-    ) = activity
-    completed_count = int(completed_count)
-    target_value = float(target_value)
-    # Boolean goals are completed by explicitly
-    # recording the activity as completed.
-    if tracking_mode == "boolean":
-        return (
-            completed_count > 0
-            and completed_count >= target_value
-        )
-    # These directions need end-of-day evaluation.
-    # Awarding immediately could reward an incomplete day.
-    if goal_direction not in ("increase", "maintain"):
-        return False
-    if target_value <= 0:
-        return False
-    if tracking_mode == "duration":
-        normalized_unit = (goal_unit or "").strip().lower()
-        factor = DAILY_GOAL_DURATION_UNIT_FACTORS.get(
-            normalized_unit
-        )
-        if factor is None:
-            return False
-        current_value = float(duration_seconds) / factor
-    elif tracking_mode in ("count", "quantity"):
-        if recorded_unit != goal_unit:
-            return False
-        current_value = float(quantity)
-    else:
-        return False
-    return current_value >= target_value
-
-
 @transaction.atomic
 def create_activity_record(user_id, data):
     """
@@ -614,73 +441,38 @@ RETURNING id, created_at
             ],
         )
         record_id, created_at = cursor.fetchone()
-    daily_goal_completed = False
-    daily_goal_xp = 0
-    streak_result = None
-    if habit_id:
-        daily_goal_completed = _is_daily_goal_completed(
-            user_id=user_id,
-            habit_id=habit_id,
-            local_date=today,
-        )
-    if daily_goal_completed:
-        daily_goal_xp = award_daily_goal_reward(
-            user_id=user_id,
-            habit_id=habit_id,
-            local_date=today,
-            habit_title=habit["title"],
-        )
-        # Update streak immediately after daily goal completion.
-        streak_result = register_daily_goal_streak(
-            user_id=user_id,
-            local_date=today,
-            activity_created_at=created_at,
-        )
+
+    reward_result = register_completed_activity_rewards(
+    user_id=user_id,
+    activity_id=record_id,
+    activity_title=title,
+    local_date=today,
+    activity_created_at=created_at,
+    habit_id=habit_id,
+    habit_title=habit["title"] if habit else None,
+    )
     return {
-        "id": str(record_id),
-        "habit_id": habit_id,
-        "activity_type": activity_type,
-        "title": title,
-        "tracking_mode": activity_type["tracking_mode"],
-        "duration_seconds": measurement["duration_seconds"],
-        "quantity": (
-            float(measurement["quantity"])
-            if measurement["quantity"] is not None
-            else None
-        ),
-        "unit": measurement["unit"],
-        "outcome": outcome,
-        "source": "manual",
-        "status": "completed",
-        "verification_status": "pending",
-        "note": note,
-        "local_date": today.isoformat(),
-        "created_at": created_at.isoformat(),
-        "daily_goal_completed": daily_goal_completed,
-        "streak": (
-            streak_result["streak"]
-            if streak_result
-            else None
-        ),
-        "streak_length": (
-            streak_result["streak_length"]
-            if streak_result
-            else None
-        ),
-        "xp": {
-            "daily_goal": daily_goal_xp,
-            "streak_bonus": (
-                streak_result["streak_bonus_xp"]
-                if streak_result
-                else 0
-            ),
-            "total": (
-                daily_goal_xp
-                + (
-                    streak_result["streak_bonus_xp"]
-                    if streak_result
-                    else 0
-                )
-            ),
-        },
-    }
+    "id": str(record_id),
+    "habit_id": habit_id,
+    "activity_type": activity_type,
+    "title": title,
+    "tracking_mode": activity_type["tracking_mode"],
+    "duration_seconds": measurement["duration_seconds"],
+    "quantity": (
+        float(measurement["quantity"])
+        if measurement["quantity"] is not None
+        else None
+    ),
+    "unit": measurement["unit"],
+    "outcome": outcome,
+    "source": "manual",
+    "status": "completed",
+    "note": note,
+    "local_date": today.isoformat(),
+    "created_at": created_at.isoformat(),
+
+    "daily_goal_completed": reward_result["daily_goal_completed"],
+    "streak": reward_result["streak"],
+    "streak_length": reward_result["streak_length"],
+    "xp": reward_result["xp"],
+}

@@ -411,9 +411,6 @@ class HabitActivityHistoryView(APIView):
                 date_from=request.query_params.get("date_from"),
                 date_to=request.query_params.get("date_to"),
                 activity_status=request.query_params.get("status"),
-                verification_status=request.query_params.get(
-                    "verification_status"
-                ),
             )
 
             if history is None:
