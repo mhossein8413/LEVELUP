@@ -1,3 +1,87 @@
-from django.test import TestCase
+from django.test import SimpleTestCase
 
-# Create your tests here.
+from .services import _calculate_level_progress_from_levels
+
+
+class CalculateLevelProgressTests(SimpleTestCase):
+    LEVELS = [
+        (1, "مبتدی", 0, 99),
+        (2, "تازه‌کار", 100, 299),
+        (3, "پیشرو", 300, 699),
+        (4, "حرفه‌ای", 700, 1499),
+        (5, "خبره", 1500, 2999),
+        (6, "استاد", 3000, None),
+    ]
+
+    def calculate(self, total_xp):
+        return _calculate_level_progress_from_levels(
+            total_xp,
+            self.LEVELS,
+        )
+
+    def test_zero_xp_is_level_one(self):
+        result = self.calculate(0)
+
+        self.assertEqual(result["level"], 1)
+        self.assertEqual(result["name"], "مبتدی")
+        self.assertEqual(result["xp_in_current_level"], 0)
+        self.assertEqual(result["xp_required_for_next_level"], 100)
+        self.assertEqual(result["xp_remaining_to_next_level"], 100)
+        self.assertEqual(result["progress_percent"], 0)
+
+    def test_last_xp_of_level_one(self):
+        result = self.calculate(99)
+
+        self.assertEqual(result["level"], 1)
+        self.assertEqual(result["xp_in_current_level"], 99)
+        self.assertEqual(result["xp_remaining_to_next_level"], 1)
+        self.assertEqual(result["progress_percent"], 99)
+
+    def test_boundary_starts_the_next_level(self):
+        result = self.calculate(100)
+
+        self.assertEqual(result["level"], 2)
+        self.assertEqual(result["name"], "تازه‌کار")
+        self.assertEqual(result["xp_in_current_level"], 0)
+        self.assertEqual(result["xp_required_for_next_level"], 200)
+        self.assertEqual(result["xp_remaining_to_next_level"], 200)
+        self.assertEqual(result["progress_percent"], 0)
+
+    def test_middle_level_progress(self):
+        result = self.calculate(450)
+
+        self.assertEqual(result["level"], 3)
+        self.assertEqual(result["xp_in_current_level"], 150)
+        self.assertEqual(result["xp_required_for_next_level"], 400)
+        self.assertEqual(result["xp_remaining_to_next_level"], 250)
+        self.assertEqual(result["progress_percent"], 37.5)
+
+    def test_highest_level_has_no_next_level_threshold(self):
+        result = self.calculate(3400)
+
+        self.assertEqual(result["level"], 6)
+        self.assertEqual(result["name"], "استاد")
+        self.assertEqual(result["xp_in_current_level"], 400)
+        self.assertIsNone(result["xp_required_for_next_level"])
+        self.assertIsNone(result["xp_remaining_to_next_level"])
+        self.assertEqual(result["progress_percent"], 100.0)
+        self.assertTrue(result["is_max_level"])
+
+    def test_negative_xp_is_treated_as_zero(self):
+        result = self.calculate(-50)
+
+        self.assertEqual(result["level"], 1)
+        self.assertEqual(result["xp_in_current_level"], 0)
+
+    def test_empty_level_configuration_is_rejected(self):
+        with self.assertRaises(ValueError):
+            _calculate_level_progress_from_levels(100, [])
+
+    def test_non_contiguous_level_ranges_are_rejected(self):
+        invalid_levels = [
+            (1, "مبتدی", 0, 99),
+            (2, "تازه‌کار", 101, None),
+        ]
+
+        with self.assertRaises(ValueError):
+            _calculate_level_progress_from_levels(100, invalid_levels)
