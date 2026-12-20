@@ -28,6 +28,7 @@ urlpatterns = [
     path("atracking/",include("tracking.urls"),),
     path("analytics/",include("analytics.urls"),),
     path("gamification/",include("gamification.urls"),),
+    path("challenges/",include("challenges.urls"),),
 
 ]
 

@@ -1,0 +1,1327 @@
+from datetime import datetime, timezone as datetime_timezone
+from math import ceil
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from django.db import connection, transaction
+from django.utils import timezone
+
+
+ALLOWED_VISIBILITIES = {
+    "public",
+    "private",
+    "invite_only",
+}
+
+ALLOWED_DIFFICULTIES = {
+    "easy",
+    "medium",
+    "advanced",
+    "challenging",
+}
+
+ALLOWED_COMPETITION_MODES = {
+    "individual",
+}
+
+ALLOWED_SORTS = {
+    "newest": "c.created_at DESC, c.id DESC",
+    "starts_soonest": "c.start_at ASC, c.created_at DESC",
+    "most_participants": "participants_count DESC, c.created_at DESC",
+    "reward_highest": "c.reward_xp DESC, c.created_at DESC",
+}
+
+POSTGRES_INTEGER_MAX = 2147483647
+
+
+def _parse_uuid(value, field_name):
+    try:
+        return str(UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError(
+            f"{field_name} باید یک UUID معتبر باشد."
+        )
+
+
+def _parse_integer(
+    value,
+    field_name,
+    minimum=0,
+    maximum=POSTGRES_INTEGER_MAX,
+):
+    if isinstance(value, bool):
+        raise ValueError(
+            f"مقدار {field_name} معتبر نیست."
+        )
+
+    try:
+        parsed_value = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(
+            f"مقدار {field_name} باید عدد صحیح باشد."
+        )
+
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(
+            f"مقدار {field_name} باید عدد صحیح باشد."
+        )
+
+    if parsed_value < minimum or parsed_value > maximum:
+        raise ValueError(
+            f"مقدار {field_name} خارج از محدوده مجاز است."
+        )
+
+    return parsed_value
+
+
+def _get_user_timezone(user_id):
+    """
+    Return the timezone configured in the user's profile.
+    Fall back to UTC only if the profile does not exist.
+    """
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT timezone
+            FROM public.user_profiles
+            WHERE user_id = %s
+            """,
+            [user_id],
+        )
+
+        row = cursor.fetchone()
+
+    timezone_name = row[0] if row and row[0] else "UTC"
+
+    try:
+        return ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        raise ValueError(
+            "منطقه زمانی ثبت‌شده در پروفایل کاربر معتبر نیست."
+        )
+
+
+def _parse_datetime(value, field_name, user_timezone):
+    """
+    Parse an ISO datetime.
+
+    Naive datetimes are interpreted in the user's profile timezone.
+    Aware datetimes keep their supplied timezone offset.
+    All returned values are normalized to UTC.
+    """
+
+    if value is None or value == "":
+        raise ValueError(
+            f"فیلد {field_name} الزامی است."
+        )
+
+    try:
+        if isinstance(value, datetime):
+            parsed_datetime = value
+        else:
+            value = str(value).strip()
+
+            if value.endswith("Z"):
+                value = value[:-1] + "+00:00"
+
+            parsed_datetime = datetime.fromisoformat(value)
+
+    except (ValueError, TypeError):
+        raise ValueError(
+            f"فرمت {field_name} معتبر نیست. "
+            "از فرمت ISO 8601 استفاده کنید."
+        )
+
+    if (
+        parsed_datetime.tzinfo is None
+        or parsed_datetime.utcoffset() is None
+    ):
+        parsed_datetime = parsed_datetime.replace(
+            tzinfo=user_timezone
+        )
+
+    return parsed_datetime.astimezone(
+        datetime_timezone.utc
+    )
+
+
+def _serialize_datetime(value):
+    return value.isoformat() if value else None
+
+
+CHALLENGE_SELECT_SQL = """
+    SELECT
+        c.id,
+        c.title,
+        c.description,
+        c.visibility,
+        c.competition_mode,
+        c.difficulty_level,
+        c.reward_xp,
+        c.start_at,
+        c.end_at,
+        c.join_deadline,
+        c.max_participants,
+        c.status,
+        c.created_at,
+
+        ac.id AS category_id,
+        ac.name AS category_name,
+        ac.icon AS category_icon,
+
+        c.creator_id,
+
+        COALESCE(
+            NULLIF(BTRIM(up.display_name), ''),
+            NULLIF(
+                BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)),
+                ''
+            ),
+            u.username
+        ) AS creator_display_name,
+
+        up.avatar_url,
+
+        (
+            SELECT COUNT(*)::INTEGER
+            FROM public.challenge_participants AS cp
+            WHERE cp.challenge_id = c.id
+              AND cp.status IN ('active', 'completed')
+        ) AS participants_count,
+
+        EXISTS (
+            SELECT 1
+            FROM public.challenge_participants AS cp
+            WHERE cp.challenge_id = c.id
+              AND cp.user_id = %s
+              AND cp.status IN ('active', 'completed')
+        ) AS is_joined,
+
+        GREATEST(
+            CEIL(
+                EXTRACT(EPOCH FROM (c.end_at - c.start_at))
+                / 86400.0
+            )::INTEGER,
+            1
+        ) AS duration_days
+
+    FROM public.challenges AS c
+
+    INNER JOIN public.activity_categories AS ac
+        ON ac.id = c.category_id
+
+    INNER JOIN public.users AS u
+        ON u.id = c.creator_id
+
+    LEFT JOIN public.user_profiles AS up
+        ON up.user_id = u.id
+"""
+
+
+def _build_challenge_response(row):
+    (
+        challenge_id,
+        title,
+        description,
+        visibility,
+        competition_mode,
+        difficulty_level,
+        reward_xp,
+        start_at,
+        end_at,
+        join_deadline,
+        max_participants,
+        challenge_status,
+        created_at,
+        category_id,
+        category_name,
+        category_icon,
+        creator_id,
+        creator_display_name,
+        creator_avatar_url,
+        participants_count,
+        is_joined,
+        duration_days,
+    ) = row
+
+    participants_count = int(participants_count or 0)
+
+    is_full = (
+        max_participants is not None
+        and participants_count >= max_participants
+    )
+
+    remaining_slots = (
+        max(max_participants - participants_count, 0)
+        if max_participants is not None
+        else None
+    )
+
+    can_join = (
+        challenge_status == "open"
+        and not is_joined
+        and not is_full
+        and join_deadline > timezone.now()
+    )
+
+    return {
+        "id": str(challenge_id),
+        "title": title,
+        "description": description,
+        "visibility": visibility,
+        "competition_mode": competition_mode,
+        "difficulty_level": difficulty_level,
+        "reward_xp": reward_xp,
+        "start_at": _serialize_datetime(start_at),
+        "end_at": _serialize_datetime(end_at),
+        "join_deadline": _serialize_datetime(join_deadline),
+        "max_participants": max_participants,
+        "status": challenge_status,
+        "created_at": _serialize_datetime(created_at),
+
+        "category_id": str(category_id),
+        "category": {
+            "id": str(category_id),
+            "name": category_name,
+            "icon": category_icon,
+        },
+
+        "creator": {
+            "id": str(creator_id),
+            "display_name": creator_display_name,
+            "avatar_url": creator_avatar_url,
+        },
+
+        "participants_count": participants_count,
+        "is_joined": is_joined,
+        "is_full": is_full,
+        "remaining_slots": remaining_slots,
+        "can_join": can_join,
+        "duration_days": duration_days,
+    }
+
+
+def _get_challenge_by_id(
+    cursor,
+    challenge_id,
+    user_id,
+):
+    cursor.execute(
+        CHALLENGE_SELECT_SQL + """
+            WHERE c.id = %s
+        """,
+        [
+            user_id,
+            challenge_id,
+        ],
+    )
+
+    row = cursor.fetchone()
+
+    if row is None:
+        return None
+
+    return _build_challenge_response(row)
+
+
+def create_challenge(*, creator_id, data):
+    """
+    Create a challenge and automatically register its creator
+    as the first active participant.
+    """
+
+    creator_id = _parse_uuid(
+        creator_id,
+        "creator_id",
+    )
+
+    title = str(data.get("title", "")).strip()
+
+    if not title:
+        raise ValueError(
+            "عنوان چالش الزامی است."
+        )
+
+    if len(title) > 200:
+        raise ValueError(
+            "عنوان چالش نباید بیشتر از ۲۰۰ کاراکتر باشد."
+        )
+
+    description = data.get("description") or ""
+    description = str(description).strip()
+
+    category_id = _parse_uuid(
+        data.get("category_id"),
+        "category_id",
+    )
+
+    visibility = data.get(
+        "visibility",
+        "public",
+    )
+
+    if visibility not in ALLOWED_VISIBILITIES:
+        raise ValueError(
+            "نوع نمایش چالش معتبر نیست."
+        )
+
+    competition_mode = data.get(
+        "competition_mode",
+        "individual",
+    )
+
+    if competition_mode not in ALLOWED_COMPETITION_MODES:
+        raise ValueError(
+            "در حال حاضر فقط چالش انفرادی پشتیبانی می‌شود."
+        )
+
+    difficulty_level = data.get(
+        "difficulty_level",
+        "medium",
+    )
+
+    if difficulty_level not in ALLOWED_DIFFICULTIES:
+        raise ValueError(
+            "سطح دشواری چالش معتبر نیست."
+        )
+
+    reward_xp = _parse_integer(
+        data.get("reward_xp", 0),
+        "reward_xp",
+    )
+
+    max_participants = data.get("max_participants")
+
+    if max_participants in (None, ""):
+        max_participants = None
+    else:
+        max_participants = _parse_integer(
+            max_participants,
+            "max_participants",
+            minimum=1,
+        )
+
+    user_timezone = _get_user_timezone(creator_id)
+
+    start_at = _parse_datetime(
+        data.get("start_at"),
+        "start_at",
+        user_timezone,
+    )
+
+    end_at = _parse_datetime(
+        data.get("end_at"),
+        "end_at",
+        user_timezone,
+    )
+
+    join_deadline = _parse_datetime(
+        data.get("join_deadline"),
+        "join_deadline",
+        user_timezone,
+    )
+
+    now = timezone.now().astimezone(
+        datetime_timezone.utc
+    )
+
+    if start_at <= now:
+        raise ValueError(
+            "زمان شروع چالش باید در آینده باشد."
+        )
+
+    if join_deadline <= now:
+        raise ValueError(
+            "مهلت پیوستن به چالش باید در آینده باشد."
+        )
+
+    if end_at <= start_at:
+        raise ValueError(
+            "زمان پایان چالش باید بعد از زمان شروع باشد."
+        )
+
+    if join_deadline > start_at:
+        raise ValueError(
+            "مهلت پیوستن باید قبل یا برابر زمان شروع چالش باشد."
+        )
+
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+
+            # Validate that the selected category is active.
+            cursor.execute(
+                """
+                SELECT id
+                FROM public.activity_categories
+                WHERE id = %s
+                  AND is_active = TRUE
+                """,
+                [category_id],
+            )
+
+            category = cursor.fetchone()
+
+            if category is None:
+                raise ValueError(
+                    "دسته‌بندی انتخاب‌شده وجود ندارد یا غیرفعال است."
+                )
+
+            # Create challenge.
+            cursor.execute(
+                """
+                INSERT INTO public.challenges (
+                    creator_id,
+                    category_id,
+                    title,
+                    description,
+                    visibility,
+                    competition_mode,
+                    difficulty_level,
+                    reward_xp,
+                    start_at,
+                    end_at,
+                    join_deadline,
+                    max_participants,
+                    status,
+                    scoring_version
+                )
+                VALUES (
+                    %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, 'open', 'v1'
+                )
+                RETURNING id
+                """,
+                [
+                    creator_id,
+                    category_id,
+                    title,
+                    description,
+                    visibility,
+                    competition_mode,
+                    difficulty_level,
+                    reward_xp,
+                    start_at,
+                    end_at,
+                    join_deadline,
+                    max_participants,
+                ],
+            )
+
+            challenge_id = cursor.fetchone()[0]
+
+            # The creator is automatically the first participant.
+            # This also allows the creator to use challenge chat.
+            cursor.execute(
+                """
+                INSERT INTO public.challenge_participants (
+                    challenge_id,
+                    user_id,
+                    status,
+                    joined_at
+                )
+                VALUES (
+                    %s,
+                    %s,
+                    'active',
+                    CURRENT_TIMESTAMP
+                )
+                """,
+                [
+                    challenge_id,
+                    creator_id,
+                ],
+            )
+
+            challenge = _get_challenge_by_id(
+                cursor=cursor,
+                challenge_id=challenge_id,
+                user_id=creator_id,
+            )
+
+    return challenge
+
+
+def get_public_challenges(
+    *,
+    user_id,
+    search=None,
+    category_id=None,
+    difficulty_level=None,
+    duration_days=None,
+    sort="newest",
+    page=1,
+    page_size=12,
+):
+    """
+    Retrieve public open/active challenges with filters and pagination.
+    """
+
+    user_id = _parse_uuid(
+        user_id,
+        "user_id",
+    )
+
+    page = _parse_integer(
+        page,
+        "page",
+        minimum=1,
+    )
+
+    page_size = _parse_integer(
+        page_size,
+        "page_size",
+        minimum=1,
+        maximum=50,
+    )
+
+    if search is not None:
+        search = str(search).strip()
+
+        if len(search) > 100:
+            raise ValueError(
+                "عبارت جست‌وجو نباید بیشتر از ۱۰۰ کاراکتر باشد."
+            )
+
+        if not search:
+            search = None
+
+    if category_id:
+        category_id = _parse_uuid(
+            category_id,
+            "category_id",
+        )
+
+    if difficulty_level:
+        if difficulty_level not in ALLOWED_DIFFICULTIES:
+            raise ValueError(
+                "فیلتر سطح دشواری معتبر نیست."
+            )
+
+    if duration_days not in (None, ""):
+        duration_days = _parse_integer(
+            duration_days,
+            "duration_days",
+            minimum=1,
+        )
+    else:
+        duration_days = None
+
+    if sort not in ALLOWED_SORTS:
+        raise ValueError(
+            "ترتیب نمایش چالش‌ها معتبر نیست."
+        )
+
+    where_clauses = [
+        "c.visibility = 'public'",
+        "c.status IN ('open', 'active')",
+    ]
+
+    query_params = []
+
+    if search:
+        where_clauses.append(
+            """
+            (
+                c.title ILIKE %s
+                OR COALESCE(c.description, '') ILIKE %s
+            )
+            """
+        )
+
+        search_pattern = f"%{search}%"
+
+        query_params.extend(
+            [
+                search_pattern,
+                search_pattern,
+            ]
+        )
+
+    if category_id:
+        where_clauses.append(
+            "c.category_id = %s"
+        )
+
+        query_params.append(category_id)
+
+    if difficulty_level:
+        where_clauses.append(
+            "c.difficulty_level = %s"
+        )
+
+        query_params.append(difficulty_level)
+
+    if duration_days is not None:
+        where_clauses.append(
+            """
+            GREATEST(
+                CEIL(
+                    EXTRACT(EPOCH FROM (c.end_at - c.start_at))
+                    / 86400.0
+                )::INTEGER,
+                1
+            ) = %s
+            """
+        )
+
+        query_params.append(duration_days)
+
+    where_sql = " AND ".join(where_clauses)
+
+    offset = (page - 1) * page_size
+
+    with connection.cursor() as cursor:
+
+        # Total matching challenges.
+        cursor.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM public.challenges AS c
+            WHERE {where_sql}
+            """,
+            query_params,
+        )
+
+        total_count = int(cursor.fetchone()[0] or 0)
+
+        # Retrieve the current page.
+        cursor.execute(
+            CHALLENGE_SELECT_SQL
+            + f"""
+                WHERE {where_sql}
+                ORDER BY {ALLOWED_SORTS[sort]}
+                LIMIT %s
+                OFFSET %s
+            """,
+            [
+                user_id,
+                *query_params,
+                page_size,
+                offset,
+            ],
+        )
+
+        rows = cursor.fetchall()
+
+    challenges = [
+        _build_challenge_response(row)
+        for row in rows
+    ]
+
+    total_pages = ceil(total_count / page_size) if total_count else 0
+
+    return {
+        "count": total_count,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "next_page": (
+            page + 1
+            if page < total_pages
+            else None
+        ),
+        "previous_page": (
+            page - 1
+            if page > 1
+            else None
+        ),
+        "challenges": challenges,
+    }
+
+def get_my_challenges(
+    *,
+    user_id,
+    challenge_status=None,
+    page=1,
+    page_size=12,
+):
+    """
+    Retrieve challenges created by or associated with the user.
+    Includes active, completed, invited and left participation records.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+
+    page = _parse_integer(
+        page,
+        "page",
+        minimum=1,
+    )
+
+    page_size = _parse_integer(
+        page_size,
+        "page_size",
+        minimum=1,
+        maximum=50,
+    )
+
+    allowed_statuses = {
+        "draft",
+        "open",
+        "active",
+        "completed",
+        "cancelled",
+    }
+
+    where_clauses = [
+        """
+        (
+            c.creator_id = %s
+            OR EXISTS (
+                SELECT 1
+                FROM public.challenge_participants AS mine
+                WHERE mine.challenge_id = c.id
+                  AND mine.user_id = %s
+            )
+        )
+        """
+    ]
+
+    where_params = [
+        user_id,
+        user_id,
+    ]
+
+    if challenge_status and challenge_status != "all":
+        if challenge_status not in allowed_statuses:
+            raise ValueError(
+                "فیلتر وضعیت چالش معتبر نیست."
+            )
+
+        where_clauses.append(
+            "c.status = %s"
+        )
+
+        where_params.append(challenge_status)
+
+    where_sql = " AND ".join(where_clauses)
+
+    offset = (page - 1) * page_size
+
+    with connection.cursor() as cursor:
+
+        cursor.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM public.challenges AS c
+            WHERE {where_sql}
+            """,
+            where_params,
+        )
+
+        total_count = int(cursor.fetchone()[0] or 0)
+
+        cursor.execute(
+            CHALLENGE_SELECT_SQL
+            + f"""
+                WHERE {where_sql}
+                ORDER BY
+                    CASE c.status
+                        WHEN 'active' THEN 1
+                        WHEN 'open' THEN 2
+                        WHEN 'completed' THEN 3
+                        WHEN 'draft' THEN 4
+                        ELSE 5
+                    END,
+                    c.created_at DESC
+                LIMIT %s
+                OFFSET %s
+            """,
+            [
+                user_id,
+                *where_params,
+                page_size,
+                offset,
+            ],
+        )
+
+        rows = cursor.fetchall()
+
+        challenges = []
+
+        for row in rows:
+
+            challenge = _build_challenge_response(row)
+
+            cursor.execute(
+                """
+                SELECT
+                    status,
+                    joined_at,
+                    completed_at
+                FROM public.challenge_participants
+                WHERE challenge_id = %s
+                  AND user_id = %s
+                """,
+                [
+                    row[0],
+                    user_id,
+                ],
+            )
+
+            participant = cursor.fetchone()
+
+            if participant:
+                challenge["participant_status"] = participant[0]
+                challenge["joined_at"] = _serialize_datetime(
+                    participant[1]
+                )
+                challenge["completed_at"] = _serialize_datetime(
+                    participant[2]
+                )
+            else:
+                # The user may be the creator of an older challenge
+                # that has no participant record.
+                challenge["participant_status"] = None
+                challenge["joined_at"] = None
+                challenge["completed_at"] = None
+
+            challenges.append(challenge)
+
+    total_pages = (
+        ceil(total_count / page_size)
+        if total_count
+        else 0
+    )
+
+    return {
+        "count": total_count,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "next_page": (
+            page + 1
+            if page < total_pages
+            else None
+        ),
+        "previous_page": (
+            page - 1
+            if page > 1
+            else None
+        ),
+        "challenges": challenges,
+    }
+
+
+def get_challenge_detail(*, user_id, challenge_id):
+    """
+    Retrieve a challenge detail.
+    Private and invite-only challenges are visible only to their
+    creator or users with a participation/invitation record.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+
+    with connection.cursor() as cursor:
+
+        challenge = _get_challenge_by_id(
+            cursor=cursor,
+            challenge_id=challenge_id,
+            user_id=user_id,
+        )
+
+        if challenge is None:
+            return None
+
+        cursor.execute(
+            """
+            SELECT
+                status,
+                joined_at,
+                completed_at
+            FROM public.challenge_participants
+            WHERE challenge_id = %s
+              AND user_id = %s
+            """,
+            [
+                challenge_id,
+                user_id,
+            ],
+        )
+
+        participant = cursor.fetchone()
+
+    is_creator = (
+        str(challenge["creator"]["id"]) == user_id
+    )
+
+    # Do not expose private/invite-only challenge details
+    # to users who have no relation to the challenge.
+    if (
+        challenge["visibility"] != "public"
+        and not is_creator
+        and participant is None
+    ):
+        return None
+
+    participant_status = (
+        participant[0]
+        if participant
+        else None
+    )
+
+    challenge["is_creator"] = is_creator
+    challenge["participant_status"] = participant_status
+
+    challenge["joined_at"] = (
+        _serialize_datetime(participant[1])
+        if participant
+        else None
+    )
+
+    challenge["completed_at"] = (
+        _serialize_datetime(participant[2])
+        if participant
+        else None
+    )
+
+    now = timezone.now()
+
+    start_at = datetime.fromisoformat(
+        challenge["start_at"]
+    )
+
+    join_deadline = datetime.fromisoformat(
+        challenge["join_deadline"]
+    )
+
+    can_join_visibility = (
+        challenge["visibility"] == "public"
+        or (
+            challenge["visibility"] == "invite_only"
+            and participant_status == "invited"
+        )
+    )
+
+    challenge["can_join"] = (
+        can_join_visibility
+        and challenge["status"] == "open"
+        and not challenge["is_joined"]
+        and not challenge["is_full"]
+        and start_at > now
+        and join_deadline > now
+    )
+
+    challenge["can_leave"] = (
+    not is_creator
+    and participant_status == "active"
+    and challenge["status"] == "open"
+    and start_at > now)
+
+    # Progress is intentionally not fabricated here.
+    # It will be calculated by the challenge scoring algorithm.
+    challenge["progress_percent"] = None
+    challenge["current_day"] = None
+    challenge["today_status_label"] = None
+
+    return challenge
+
+
+def join_challenge(*, user_id, challenge_id):
+    """
+    Join a public challenge, or accept an existing invitation
+    to an invite-only challenge.
+
+    The challenge row is locked to protect participant capacity
+    from concurrent join requests.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+
+    with transaction.atomic():
+
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                SELECT
+                    id,
+                    visibility,
+                    status,
+                    start_at,
+                    join_deadline,
+                    max_participants
+                FROM public.challenges
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                [challenge_id],
+            )
+
+            challenge_row = cursor.fetchone()
+
+            if challenge_row is None:
+                return None
+
+            (
+                _,
+                visibility,
+                challenge_status,
+                start_at,
+                join_deadline,
+                max_participants,
+            ) = challenge_row
+
+            now = timezone.now()
+
+            if visibility == "private":
+                raise ValueError(
+                    "امکان پیوستن عمومی به چالش خصوصی وجود ندارد."
+                )
+
+            if challenge_status != "open":
+                raise ValueError(
+                    "این چالش در حال حاضر امکان پذیرش شرکت‌کننده جدید ندارد."
+                )
+
+            if start_at <= now:
+                raise ValueError(
+                    "زمان شروع چالش گذشته است."
+                )
+
+            if join_deadline <= now:
+                raise ValueError(
+                    "مهلت پیوستن به این چالش به پایان رسیده است."
+                )
+
+            # Lock the existing participant record, if any.
+            cursor.execute(
+                """
+                SELECT
+                    id,
+                    status
+                FROM public.challenge_participants
+                WHERE challenge_id = %s
+                  AND user_id = %s
+                FOR UPDATE
+                """,
+                [
+                    challenge_id,
+                    user_id,
+                ],
+            )
+
+            participant = cursor.fetchone()
+
+            participant_id = (
+                participant[0]
+                if participant
+                else None
+            )
+
+            participant_status = (
+                participant[1]
+                if participant
+                else None
+            )
+
+            if participant_status in ("active", "completed"):
+                raise ValueError(
+                    "شما قبلاً عضو این چالش شده‌اید."
+                )
+
+            if participant_status == "disqualified":
+                raise ValueError(
+                    "امکان پیوستن مجدد به این چالش برای شما وجود ندارد."
+                )
+
+            # Invite-only challenges require an invitation.
+            if (
+                visibility == "invite_only"
+                and participant_status != "invited"
+            ):
+                raise ValueError(
+                    "برای پیوستن به این چالش باید دعوت‌نامه داشته باشید."
+                )
+
+            # Count active/completed participants while the challenge row
+            # is locked. Other join requests for this challenge must wait.
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                FROM public.challenge_participants
+                WHERE challenge_id = %s
+                  AND status IN ('active', 'completed')
+                """,
+                [challenge_id],
+            )
+
+            participants_count = int(
+                cursor.fetchone()[0] or 0
+            )
+
+            if (
+                max_participants is not None
+                and participants_count >= max_participants
+            ):
+                raise ValueError(
+                    "ظرفیت این چالش تکمیل شده است."
+                )
+
+            if participant_id:
+
+                # Rejoin a left challenge or accept an invitation.
+                cursor.execute(
+                    """
+                    UPDATE public.challenge_participants
+                    SET
+                        status = 'active',
+                        joined_at = CURRENT_TIMESTAMP,
+                        completed_at = NULL
+                    WHERE id = %s
+                    """,
+                    [participant_id],
+                )
+
+            else:
+
+                cursor.execute(
+                    """
+                    INSERT INTO public.challenge_participants (
+                        challenge_id,
+                        user_id,
+                        status,
+                        joined_at
+                    )
+                    VALUES (
+                        %s,
+                        %s,
+                        'active',
+                        CURRENT_TIMESTAMP
+                    )
+                    """,
+                    [
+                        challenge_id,
+                        user_id,
+                    ],
+                )
+
+            challenge = _get_challenge_by_id(
+                cursor=cursor,
+                challenge_id=challenge_id,
+                user_id=user_id,
+            )
+
+    challenge["participant_status"] = "active"
+    challenge["can_leave"] = (
+        challenge["status"] == "open"
+        and datetime.fromisoformat(
+            challenge["start_at"]
+        ) > timezone.now()
+    )
+
+    return challenge
+
+
+def leave_challenge(*, user_id, challenge_id):
+    """
+    Leave a challenge before its start time.
+
+    The participation record is retained with status='left'
+    so that the user can rejoin before the deadline.
+
+    Challenge creators cannot leave their own challenges.
+    """
+
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+
+    with transaction.atomic():
+
+        with connection.cursor() as cursor:
+
+            # Lock challenge row.
+            cursor.execute(
+                """
+                SELECT
+                    id,
+                    status,
+                    start_at,
+                    creator_id
+                FROM public.challenges
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                [challenge_id],
+            )
+
+            challenge_row = cursor.fetchone()
+
+            if challenge_row is None:
+                return None
+
+            (
+                _,
+                challenge_status,
+                start_at,
+                creator_id,
+            ) = challenge_row
+
+            # Challenge creator cannot leave their own challenge.
+            if str(creator_id) == user_id:
+                raise ValueError(
+                    "سازنده چالش نمی‌تواند از چالش خودش خارج شود."
+                )
+
+            # Leaving is only allowed before the challenge starts.
+            if (
+                challenge_status != "open"
+                or start_at <= timezone.now()
+            ):
+                raise ValueError(
+                    "خروج از چالش فقط پیش از شروع آن امکان‌پذیر است."
+                )
+
+            # Lock participant row.
+            cursor.execute(
+                """
+                SELECT
+                    id,
+                    status
+                FROM public.challenge_participants
+                WHERE challenge_id = %s
+                  AND user_id = %s
+                FOR UPDATE
+                """,
+                [
+                    challenge_id,
+                    user_id,
+                ],
+            )
+
+            participant = cursor.fetchone()
+
+            if (
+                participant is None
+                or participant[1] != "active"
+            ):
+                raise ValueError(
+                    "شما در حال حاضر عضو فعال این چالش نیستید."
+                )
+
+            # Change participant status to left.
+            # The record is retained to allow rejoining later.
+            cursor.execute(
+                """
+                UPDATE public.challenge_participants
+                SET
+                    status = 'left',
+                    completed_at = NULL
+                WHERE id = %s
+                """,
+                [participant[0]],
+            )
+
+            challenge = _get_challenge_by_id(
+                cursor=cursor,
+                challenge_id=challenge_id,
+                user_id=user_id,
+            )
+
+    challenge["participant_status"] = "left"
+    challenge["can_leave"] = False
+
+    return challenge
