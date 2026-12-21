@@ -39,6 +39,10 @@ ALLOWED_HOSTS = env.list(
 # Application definition
 
 INSTALLED_APPS = [
+    # ASGI / WebSocket support (Daphne must stay at the top).
+    "daphne",
+    "channels",
+
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -60,7 +64,7 @@ INSTALLED_APPS = [
     "gamification.apps.GamificationConfig",
     "challenges.apps.ChallengesConfig",
     "notifications.apps.NotificationsConfig",
-    "community.apps.CommunityConfig",
+    "social_feed.apps.SocialFeedConfig",
 ]
 
 MIDDLEWARE = [
@@ -165,6 +169,28 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "core.wsgi.application"
+ASGI_APPLICATION = "core.asgi.application"
+
+# Channels uses in-memory delivery for local single-process development.
+# Set REDIS_URL to a Redis 5+ URL for multi-process / production delivery.
+REDIS_URL = env("REDIS_URL", default="").strip()
+
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.core.RedisChannelLayer",
+            "CONFIG": {"hosts": [REDIS_URL]},
+        }
+    }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
+        }
+    }
+
+# Single-use WebSocket tickets are valid for only one minute.
+WEBSOCKET_AUTH_TICKET_TTL_SECONDS = 60
 
 
 # Database

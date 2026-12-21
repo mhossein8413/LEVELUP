@@ -31,6 +31,7 @@ urlpatterns = [
     path("challenges/",include("challenges.urls"),),
     path("notifications/",include("notifications.urls"),),
     path("community/",include("community.urls"),),
+    path("social/",include("social_feed.urls"),),
 
 ]
 

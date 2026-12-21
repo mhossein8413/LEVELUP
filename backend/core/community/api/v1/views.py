@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 
 from community.services import (
     create_group,
+    create_group_message,
     explore_groups,
     get_community_overview,
     get_friend_requests,
@@ -15,6 +16,7 @@ from community.services import (
     get_group_invitations,
     get_group_join_requests,
     get_group_members,
+    get_group_messages,
     get_my_groups,
     invite_friend_to_group,
     join_group,
@@ -26,6 +28,8 @@ from community.services import (
     search_users,
     send_friend_request,
     update_group,
+    update_group_message,
+    delete_group_message,
     update_presence,
 )
 
@@ -411,3 +415,73 @@ class GroupJoinRequestActionView(APIView):
             )
         except Exception as exc:
             return _error_response(exc, fallback_message="خطا در بررسی درخواست عضویت.")
+
+
+class GroupMessageListCreateView(APIView):
+    """List persisted group messages or send a new one."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, group_id):
+        try:
+            result = get_group_messages(
+                request.user.pk,
+                group_id,
+                page=request.query_params.get("page", 1),
+                page_size=request.query_params.get("page_size", 30),
+            )
+            return Response(
+                {"success": True, "message": "پیام‌های گروه دریافت شدند.", **result},
+                status=status.HTTP_200_OK,
+            )
+        except Exception as exc:
+            return _error_response(exc, fallback_message="خطا در دریافت پیام‌های گروه.")
+
+    def post(self, request, group_id):
+        try:
+            message = create_group_message(
+                request.user.pk,
+                group_id,
+                request.data.get("body"),
+            )
+            return Response(
+                {"success": True, "message": "پیام با موفقیت ارسال شد.", "chat_message": message},
+                status=status.HTTP_201_CREATED,
+            )
+        except Exception as exc:
+            return _error_response(exc, fallback_message="خطا در ارسال پیام گروه.")
+
+
+class GroupMessageDetailView(APIView):
+    """Allow a message author to edit or soft-delete their own message."""
+
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, group_id, message_id):
+        try:
+            message = update_group_message(
+                request.user.pk,
+                group_id,
+                message_id,
+                request.data.get("body"),
+            )
+            return Response(
+                {"success": True, "message": "پیام با موفقیت ویرایش شد.", "chat_message": message},
+                status=status.HTTP_200_OK,
+            )
+        except Exception as exc:
+            return _error_response(exc, fallback_message="خطا در ویرایش پیام گروه.")
+
+    def delete(self, request, group_id, message_id):
+        try:
+            result = delete_group_message(
+                request.user.pk,
+                group_id,
+                message_id,
+            )
+            return Response(
+                {"success": True, "message": "پیام با موفقیت حذف شد.", "chat_message": result},
+                status=status.HTTP_200_OK,
+            )
+        except Exception as exc:
+            return _error_response(exc, fallback_message="خطا در حذف پیام گروه.")

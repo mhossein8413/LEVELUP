@@ -2001,6 +2001,29 @@ def _ensure_active_challenge_participant(cursor, user_id, challenge_id):
         )
 
 
+def assert_active_challenge_chat_participant(user_id, challenge_id):
+    """Public access guard used by the authenticated WebSocket consumer."""
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+
+    with connection.cursor() as cursor:
+        _ensure_active_challenge_participant(cursor, user_id, challenge_id)
+
+    return True
+
+
+def _schedule_challenge_chat_event(challenge_id, payload):
+    """Publish chat events only after the PostgreSQL transaction commits."""
+    from realtime.events import publish_challenge_chat_event
+
+    transaction.on_commit(
+        lambda saved_payload=payload: publish_challenge_chat_event(
+            challenge_id,
+            saved_payload,
+        )
+    )
+
+
 def _parse_message_pagination(page=1, page_size=30):
     try:
         page = int(page)
@@ -2194,7 +2217,16 @@ def create_challenge_message(user_id, challenge_id, body):
         )
         row = cursor.fetchone()
 
-    return _serialize_challenge_message(row, user_id)
+    message = _serialize_challenge_message(row, user_id)
+    _schedule_challenge_chat_event(
+        challenge_id,
+        {
+            "type": "message.created",
+            "challenge_id": challenge_id,
+            "chat_message": message,
+        },
+    )
+    return message
 
 
 @transaction.atomic
@@ -2240,7 +2272,16 @@ def update_challenge_message(user_id, challenge_id, message_id, body):
         )
         row = cursor.fetchone()
 
-    return _serialize_challenge_message(row, user_id)
+    message = _serialize_challenge_message(row, user_id)
+    _schedule_challenge_chat_event(
+        challenge_id,
+        {
+            "type": "message.updated",
+            "challenge_id": challenge_id,
+            "chat_message": message,
+        },
+    )
+    return message
 
 
 @transaction.atomic
@@ -2259,7 +2300,8 @@ def delete_challenge_message(user_id, challenge_id, message_id):
         cursor.execute(
             """
             UPDATE public.challenge_messages
-            SET deleted_at = CURRENT_TIMESTAMP
+            SET deleted_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = %s
               AND challenge_id = %s
               AND sender_id = %s
@@ -2268,14 +2310,35 @@ def delete_challenge_message(user_id, challenge_id, message_id):
             """,
             [message_id, challenge_id, user_id],
         )
-        row = cursor.fetchone()
+        deleted = cursor.fetchone()
+        if deleted is None:
+            raise LookupError(
+                "پیام پیدا نشد یا اجازه حذف آن را ندارید."
+            )
 
-    if row is None:
-        raise LookupError(
-            "پیام پیدا نشد یا اجازه حذف آن را ندارید."
+        cursor.execute(
+            CHALLENGE_MESSAGE_SELECT
+            + """
+            WHERE cm.id = %s
+              AND cm.challenge_id = %s
+            """,
+            [message_id, challenge_id],
         )
+        message_row = cursor.fetchone()
 
+    message = _serialize_challenge_message(message_row, user_id)
+    _schedule_challenge_chat_event(
+        challenge_id,
+        {
+            "type": "message.deleted",
+            "challenge_id": challenge_id,
+            "message_id": str(message_id),
+            "chat_message": message,
+        },
+    )
+
+    # Preserve the existing REST response contract.
     return {
-        "id": str(row[0]),
+        "id": str(deleted[0]),
         "is_deleted": True,
     }

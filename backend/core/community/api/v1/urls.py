@@ -17,6 +17,8 @@ from .views import (
     GroupLeaveView,
     GroupListCreateView,
     GroupMemberListView,
+    GroupMessageDetailView,
+    GroupMessageListCreateView,
     PresenceHeartbeatView,
     UserSearchView,
 )
@@ -32,6 +34,8 @@ urlpatterns = [
     path("friend-requests/<uuid:request_id>/<str:action>/", FriendRequestActionView.as_view(), name="friend-request-action"),
     path("groups/", GroupListCreateView.as_view(), name="group-list-create"),
     path("groups/explore/", GroupExploreView.as_view(), name="group-explore"),
+    path("groups/<uuid:group_id>/messages/", GroupMessageListCreateView.as_view(), name="group-message-list-create"),
+    path("groups/<uuid:group_id>/messages/<uuid:message_id>/", GroupMessageDetailView.as_view(), name="group-message-detail"),
     path("groups/<uuid:group_id>/", GroupDetailView.as_view(), name="group-detail"),
     path("groups/<uuid:group_id>/join/", GroupJoinView.as_view(), name="group-join"),
     path("groups/<uuid:group_id>/leave/", GroupLeaveView.as_view(), name="group-leave"),

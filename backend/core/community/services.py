@@ -1590,3 +1590,319 @@ def update_group(user_id, group_id, data):
             raise LookupError("گروه موردنظر پیدا نشد.")
 
     return get_group_detail(user_id, group_id)
+
+
+# -----------------------------------------------------------------------------
+# Group chat messages
+# -----------------------------------------------------------------------------
+
+
+def _ensure_active_group_chat_member(cursor, user_id, group_id):
+    """Require the user to be an active member of an active group."""
+    cursor.execute(
+        """
+        SELECT
+            g.is_active,
+            gm.status
+        FROM public.community_groups AS g
+        LEFT JOIN public.community_group_memberships AS gm
+          ON gm.group_id = g.id
+         AND gm.user_id = %s
+        WHERE g.id = %s
+        LIMIT 1
+        """,
+        [user_id, group_id],
+    )
+    row = cursor.fetchone()
+
+    if row is None or not row[0]:
+        raise LookupError("گروه موردنظر پیدا نشد یا غیرفعال است.")
+
+    if row[1] != "active":
+        raise PermissionError("فقط اعضای فعال گروه می‌توانند گفت‌وگو را مشاهده یا ارسال کنند.")
+
+
+def assert_active_group_chat_member(user_id, group_id):
+    """Public access guard used by the WebSocket consumer."""
+    user_id = _parse_uuid(user_id, "user_id")
+    group_id = _parse_uuid(group_id, "group_id")
+
+    with connection.cursor() as cursor:
+        _ensure_active_group_chat_member(cursor, user_id, group_id)
+
+    return True
+
+
+def _validate_group_message_body(body):
+    if not isinstance(body, str):
+        raise ValueError("متن پیام باید رشته باشد.")
+
+    body = body.strip()
+    if not body:
+        raise ValueError("متن پیام نمی‌تواند خالی باشد.")
+    if len(body) > 2000:
+        raise ValueError("متن پیام حداکثر می‌تواند ۲۰۰۰ نویسه باشد.")
+
+    return body
+
+
+def _serialize_group_message(row, current_user_id):
+    (
+        message_id,
+        group_id,
+        sender_id,
+        username,
+        display_name,
+        avatar_url,
+        body,
+        created_at,
+        updated_at,
+        deleted_at,
+    ) = row
+
+    is_deleted = deleted_at is not None
+    return {
+        "id": str(message_id),
+        "group_id": str(group_id),
+        "sender": {
+            "id": str(sender_id),
+            "username": username,
+            "display_name": display_name,
+            "avatar_url": avatar_url,
+        },
+        "body": "این پیام حذف شده است." if is_deleted else body,
+        "is_mine": str(sender_id) == str(current_user_id),
+        "is_deleted": is_deleted,
+        "created_at": created_at.isoformat() if created_at else None,
+        "updated_at": updated_at.isoformat() if updated_at else None,
+    }
+
+
+GROUP_MESSAGE_SELECT_SQL = """
+    SELECT
+        gm.id,
+        gm.group_id,
+        gm.sender_id,
+        u.username,
+        COALESCE(
+            NULLIF(BTRIM(up.display_name), ''),
+            NULLIF(BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+            u.username
+        ) AS display_name,
+        up.avatar_url,
+        gm.body,
+        gm.created_at,
+        gm.updated_at,
+        gm.deleted_at
+    FROM public.community_group_messages AS gm
+    INNER JOIN public.users AS u
+        ON u.id = gm.sender_id
+    LEFT JOIN public.user_profiles AS up
+        ON up.user_id = u.id
+"""
+
+
+def _schedule_group_chat_event(group_id, payload):
+    """Publish only after the database transaction has committed."""
+    from realtime.events import publish_group_chat_event
+
+    transaction.on_commit(
+        lambda saved_payload=payload: publish_group_chat_event(
+            group_id,
+            saved_payload,
+        )
+    )
+
+
+@transaction.atomic
+def get_group_messages(user_id, group_id, *, page=1, page_size=30):
+    user_id = _parse_uuid(user_id, "user_id")
+    group_id = _parse_uuid(group_id, "group_id")
+    page, page_size, offset = _parse_pagination(page, page_size)
+
+    with connection.cursor() as cursor:
+        _ensure_active_group_chat_member(cursor, user_id, group_id)
+
+        cursor.execute(
+            """
+            UPDATE public.community_group_memberships
+            SET last_read_at = CURRENT_TIMESTAMP
+            WHERE group_id = %s
+              AND user_id = %s
+              AND status = 'active'
+            """,
+            [group_id, user_id],
+        )
+
+        cursor.execute(
+            """
+            SELECT COUNT(*)
+            FROM public.community_group_messages
+            WHERE group_id = %s
+              AND deleted_at IS NULL
+            """,
+            [group_id],
+        )
+        total_count = int(cursor.fetchone()[0] or 0)
+
+        cursor.execute(
+            GROUP_MESSAGE_SELECT_SQL
+            + """
+            WHERE gm.group_id = %s
+              AND gm.deleted_at IS NULL
+            ORDER BY gm.created_at DESC, gm.id DESC
+            LIMIT %s OFFSET %s
+            """,
+            [group_id, page_size, offset],
+        )
+        rows = cursor.fetchall()
+
+    return _pagination_payload(
+        total_count,
+        page,
+        page_size,
+        "messages",
+        [_serialize_group_message(row, user_id) for row in rows],
+    ) | {"group_id": group_id}
+
+
+@transaction.atomic
+def create_group_message(user_id, group_id, body):
+    user_id = _parse_uuid(user_id, "user_id")
+    group_id = _parse_uuid(group_id, "group_id")
+    body = _validate_group_message_body(body)
+
+    with connection.cursor() as cursor:
+        _ensure_active_group_chat_member(cursor, user_id, group_id)
+
+        cursor.execute(
+            """
+            INSERT INTO public.community_group_messages (
+                group_id,
+                sender_id,
+                body
+            )
+            VALUES (%s, %s, %s)
+            RETURNING id
+            """,
+            [group_id, user_id, body],
+        )
+        message_id = cursor.fetchone()[0]
+
+        cursor.execute(
+            """
+            UPDATE public.community_group_memberships
+            SET last_read_at = CURRENT_TIMESTAMP
+            WHERE group_id = %s
+              AND user_id = %s
+              AND status = 'active'
+            """,
+            [group_id, user_id],
+        )
+
+        cursor.execute(
+            GROUP_MESSAGE_SELECT_SQL + "WHERE gm.id = %s AND gm.group_id = %s",
+            [message_id, group_id],
+        )
+        row = cursor.fetchone()
+
+    message = _serialize_group_message(row, user_id)
+    _schedule_group_chat_event(
+        group_id,
+        {
+            "type": "message.created",
+            "group_id": group_id,
+            "chat_message": message,
+        },
+    )
+    return message
+
+
+@transaction.atomic
+def update_group_message(user_id, group_id, message_id, body):
+    user_id = _parse_uuid(user_id, "user_id")
+    group_id = _parse_uuid(group_id, "group_id")
+    message_id = _parse_uuid(message_id, "message_id")
+    body = _validate_group_message_body(body)
+
+    with connection.cursor() as cursor:
+        _ensure_active_group_chat_member(cursor, user_id, group_id)
+
+        cursor.execute(
+            """
+            UPDATE public.community_group_messages
+            SET body = %s,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+              AND group_id = %s
+              AND sender_id = %s
+              AND deleted_at IS NULL
+            RETURNING id
+            """,
+            [body, message_id, group_id, user_id],
+        )
+        updated = cursor.fetchone()
+        if updated is None:
+            raise LookupError("پیام پیدا نشد یا اجازه ویرایش آن را ندارید.")
+
+        cursor.execute(
+            GROUP_MESSAGE_SELECT_SQL + "WHERE gm.id = %s AND gm.group_id = %s",
+            [message_id, group_id],
+        )
+        row = cursor.fetchone()
+
+    message = _serialize_group_message(row, user_id)
+    _schedule_group_chat_event(
+        group_id,
+        {
+            "type": "message.updated",
+            "group_id": group_id,
+            "chat_message": message,
+        },
+    )
+    return message
+
+
+@transaction.atomic
+def delete_group_message(user_id, group_id, message_id):
+    user_id = _parse_uuid(user_id, "user_id")
+    group_id = _parse_uuid(group_id, "group_id")
+    message_id = _parse_uuid(message_id, "message_id")
+
+    with connection.cursor() as cursor:
+        _ensure_active_group_chat_member(cursor, user_id, group_id)
+
+        cursor.execute(
+            """
+            UPDATE public.community_group_messages
+            SET deleted_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+              AND group_id = %s
+              AND sender_id = %s
+              AND deleted_at IS NULL
+            RETURNING id
+            """,
+            [message_id, group_id, user_id],
+        )
+        deleted = cursor.fetchone()
+        if deleted is None:
+            raise LookupError("پیام پیدا نشد یا اجازه حذف آن را ندارید.")
+
+        cursor.execute(
+            GROUP_MESSAGE_SELECT_SQL + "WHERE gm.id = %s AND gm.group_id = %s",
+            [message_id, group_id],
+        )
+        row = cursor.fetchone()
+
+    message = _serialize_group_message(row, user_id)
+    _schedule_group_chat_event(
+        group_id,
+        {
+            "type": "message.deleted",
+            "group_id": group_id,
+            "message_id": str(message_id),
+            "chat_message": message,
+        },
+    )
+    return {"id": str(message_id), "is_deleted": True}
