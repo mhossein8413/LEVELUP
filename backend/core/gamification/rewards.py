@@ -740,13 +740,38 @@ def register_completed_activity_rewards(
         )
 
     streak_rescue_xp = int(streak_rescue.get("reward_xp", 0)) if streak_rescue else 0
-    total_xp = daily_goal_xp + streak_bonus_xp + streak_rescue_xp
+
+    # Badge progress is synchronized after the activity, streak and daily-goal
+    # records have been written. A nested atomic block inside the service keeps
+    # a missing/temporarily unavailable badge table from breaking activity logs.
+    achievement_result = {
+        "newly_unlocked": [],
+        "newly_awarded_xp": 0,
+    }
+    try:
+        from gamification.achievements import sync_user_achievements
+
+        achievement_result = sync_user_achievements(user_id)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception(
+            "Achievement synchronization failed after activity registration."
+        )
+
+    achievement_xp = int(achievement_result.get("newly_awarded_xp", 0))
+    total_xp = (
+        daily_goal_xp
+        + streak_bonus_xp
+        + streak_rescue_xp
+        + achievement_xp
+    )
 
     return {
         "daily_goal_completed": daily_goal_completed,
         "streak": streak,
         "streak_length": streak_length,
         "streak_rescue": streak_rescue,
+        "achievements": achievement_result.get("newly_unlocked", []),
         "xp": {
             # Retained as zero for compatibility with callers expecting
             # the previous response shape. Per-activity XP is disabled.
@@ -754,6 +779,7 @@ def register_completed_activity_rewards(
             "daily_goal": daily_goal_xp,
             "streak_bonus": streak_bonus_xp,
             "streak_rescue": streak_rescue_xp,
+            "achievement": achievement_xp,
             "total": total_xp,
         },
     }

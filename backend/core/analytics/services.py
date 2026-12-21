@@ -529,9 +529,25 @@ def get_dashboard_data(user_id):
         if goal["is_target_reached"] is True
     )
 
+    # The dashboard's latest-badges card consumes the same badge ledger as
+    # the dedicated achievements page. Sync is idempotent and awards XP once.
+    latest_badges = []
+    try:
+        from gamification.achievements import get_recent_user_achievements
+
+        latest_badges = get_recent_user_achievements(user_id, limit=3)
+    except Exception:
+        # The dashboard's core habit and activity data should remain available
+        # if the optional achievement migration has not been applied yet.
+        import logging
+        logging.getLogger(__name__).exception(
+            "Failed to load latest achievement badges for dashboard."
+        )
+
     return {
         "date": today.isoformat(),
         "timezone": profile["timezone"],
+        "latest_badges": latest_badges,
 
         "user": {
             "id": str(user_id),

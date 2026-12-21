@@ -6,9 +6,17 @@ from .views import (
     GlobalLeaderboardView,
 )
 from .streak_rescue_views import StreakRescueView, StreakRescueActionView
+from .achievement_views import (
+    AchievementListView,
+    RecentAchievementsView,
+    FeaturedAchievementsView,
+)
 
 
 urlpatterns = [
+    path("achievements/", AchievementListView.as_view(), name="achievement-list"),
+    path("achievements/recent/", RecentAchievementsView.as_view(), name="recent-achievements"),
+    path("achievements/featured/", FeaturedAchievementsView.as_view(), name="featured-achievements"),
     path(
         "summary/",
         GamificationSummaryView.as_view(),
