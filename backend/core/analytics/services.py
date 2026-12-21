@@ -178,8 +178,8 @@ def _get_active_habits(user_id, today, week_start):
     """
     Retrieve active habits and their currently valid goals.
 
-    Progress is calculated using completed activity records.
-    verification_status is intentionally not filtered.
+    Progress includes completed activities that passed backend validation.
+    Self-recorded and validated activities are marked as approved.
     """
 
     month_start = date(today.year, today.month, 1)
@@ -214,6 +214,7 @@ def _get_active_habits(user_id, today, week_start):
                       AND ar.user_id = h.user_id
                       AND ar.activity_type_id = h.activity_type_id
                       AND ar.status = 'completed'
+                      AND ar.verification_status = 'approved'
                       AND ar.local_date BETWEEN
                           CASE hg.period_type
                               WHEN 'daily' THEN %s::date
@@ -233,6 +234,7 @@ def _get_active_habits(user_id, today, week_start):
                       AND ar.user_id = h.user_id
                       AND ar.activity_type_id = h.activity_type_id
                       AND ar.status = 'completed'
+                      AND ar.verification_status = 'approved'
                       AND ar.unit = hg.unit
                       AND ar.local_date BETWEEN
                           CASE hg.period_type
@@ -250,6 +252,7 @@ def _get_active_habits(user_id, today, week_start):
                       AND ar.user_id = h.user_id
                       AND ar.activity_type_id = h.activity_type_id
                       AND ar.status = 'completed'
+                      AND ar.verification_status = 'approved'
                       AND ar.local_date BETWEEN
                           CASE hg.period_type
                               WHEN 'daily' THEN %s::date
@@ -424,7 +427,7 @@ def _get_active_habits(user_id, today, week_start):
 def _get_weekly_activity(user_id, today, week_start):
     """
     Retrieve completed activities for the current Saturday-Friday week.
-    All verification statuses are included.
+    Only backend-approved activity records are included.
     """
 
     with connection.cursor() as cursor:
@@ -440,6 +443,7 @@ def _get_weekly_activity(user_id, today, week_start):
             FROM public.activity_records
             WHERE user_id = %s
               AND status = 'completed'
+              AND verification_status = 'approved'
               AND local_date BETWEEN %s AND %s
             GROUP BY local_date
             ORDER BY local_date

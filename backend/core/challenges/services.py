@@ -889,6 +889,53 @@ def get_my_challenges(
                 challenge["joined_at"] = None
                 challenge["completed_at"] = None
 
+            # Calculate join permission consistently with
+            # get_challenge_detail and join_challenge.
+            participant_status = challenge["participant_status"]
+
+            is_creator = (
+                str(challenge["creator"]["id"]) == user_id
+            )
+
+            is_joined = participant_status in (
+                "active",
+                "completed",
+            )
+
+            can_join_visibility = (
+                (
+                    challenge["visibility"] == "public"
+                    and participant_status in (
+                        None,
+                        "invited",
+                        "left",
+                    )
+                )
+                or (
+                    challenge["visibility"] == "invite_only"
+                    and participant_status == "invited"
+                )
+            )
+
+            start_at = datetime.fromisoformat(
+                challenge["start_at"]
+            )
+
+            join_deadline = datetime.fromisoformat(
+                challenge["join_deadline"]
+            )
+
+            challenge["can_join"] = (
+                not is_creator
+                and can_join_visibility
+                and challenge["status"] == "open"
+                and not is_joined
+                and participant_status != "disqualified"
+                and not challenge["is_full"]
+                and start_at > timezone.now()
+                and join_deadline > timezone.now()
+            )
+
             challenges.append(challenge)
 
     total_pages = (
@@ -1214,6 +1261,7 @@ def join_challenge(*, user_id, challenge_id):
                     SET
                         status = 'active',
                         joined_at = CURRENT_TIMESTAMP,
+                        left_at = NULL,
                         completed_at = NULL
                     WHERE id = %s
                     """,
@@ -1357,6 +1405,7 @@ def leave_challenge(*, user_id, challenge_id):
                 UPDATE public.challenge_participants
                 SET
                     status = 'left',
+                    left_at = CURRENT_TIMESTAMP,
                     completed_at = NULL
                 WHERE id = %s
                 """,
@@ -1604,22 +1653,42 @@ def _get_participant_progress(
                   AND ar.status = 'completed'
 
                   AND COALESCE(
-                        ar.end_at,
-                        ar.start_at,
-                        ar.created_at
-                  ) >= GREATEST(
-                        COALESCE(cp.joined_at, c.start_at),
-                        c.start_at
-                  )
+                    ar.end_at,
+                    ar.start_at,
+                    ar.created_at
+                ) >= GREATEST(
+                    COALESCE(cp.joined_at, c.start_at),
+                    c.start_at
+                )
 
-                  AND COALESCE(
-                        ar.end_at,
-                        ar.start_at,
-                        ar.created_at
-                  ) <= LEAST(
-                        c.end_at,
-                        CURRENT_TIMESTAMP
-                  )
+                -- Challenge end boundary is exclusive.
+                AND COALESCE(
+                    ar.end_at,
+                    ar.start_at,
+                    ar.created_at
+                ) < c.end_at
+
+                -- Future activities must not count.
+                AND COALESCE(
+                    ar.end_at,
+                    ar.start_at,
+                    ar.created_at
+                ) <= CURRENT_TIMESTAMP
+
+                -- Only joined participants can earn progress.
+                AND (
+                    cp.status IN ('active', 'completed')
+
+                    OR (
+                        cp.status = 'left'
+                        AND cp.left_at IS NOT NULL
+                        AND COALESCE(
+                            ar.end_at,
+                            ar.start_at,
+                            ar.created_at
+                        ) <= cp.left_at
+                    )
+                )
             ) AS events
 
         ) AS progress ON TRUE
@@ -1903,4 +1972,310 @@ def get_challenge_leaderboard(
             else None
         ),
         "leaderboard": paginated_participants,
+    }
+
+# =========================================================
+# Challenge discussion messages
+# =========================================================
+
+
+def _ensure_active_challenge_participant(cursor, user_id, challenge_id):
+    """Require active membership before reading or writing challenge chat."""
+    cursor.execute(
+        """
+        SELECT 1
+        FROM public.challenge_participants AS cp
+        INNER JOIN public.challenges AS c
+            ON c.id = cp.challenge_id
+        WHERE cp.challenge_id = %s
+          AND cp.user_id = %s
+          AND cp.status = 'active'
+        LIMIT 1
+        """,
+        [challenge_id, user_id],
+    )
+
+    if cursor.fetchone() is None:
+        raise PermissionError(
+            "فقط اعضای فعال این چالش می‌توانند گفت‌وگو را مشاهده یا ارسال کنند."
+        )
+
+
+def _parse_message_pagination(page=1, page_size=30):
+    try:
+        page = int(page)
+        page_size = int(page_size)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("شماره صفحه و اندازه صفحه باید عدد صحیح باشند.")
+
+    if page < 1:
+        raise ValueError("شماره صفحه باید حداقل ۱ باشد.")
+    if page_size < 1 or page_size > 100:
+        raise ValueError("اندازه صفحه باید بین ۱ تا ۱۰۰ باشد.")
+
+    return page, page_size, (page - 1) * page_size
+
+
+def _validate_challenge_message_body(body):
+    if not isinstance(body, str):
+        raise ValueError("متن پیام باید رشته باشد.")
+
+    body = body.strip()
+
+    if not body:
+        raise ValueError("متن پیام نمی‌تواند خالی باشد.")
+
+    if len(body) > 2000:
+        raise ValueError("متن پیام حداکثر می‌تواند ۲۰۰۰ نویسه باشد.")
+
+    return body
+
+
+def _serialize_challenge_message(row, current_user_id):
+    (
+        message_id,
+        challenge_id,
+        sender_id,
+        username,
+        display_name,
+        avatar_url,
+        body,
+        created_at,
+        updated_at,
+        deleted_at,
+    ) = row
+
+    is_deleted = deleted_at is not None
+
+    return {
+        "id": str(message_id),
+        "challenge_id": str(challenge_id),
+        "sender": {
+            "id": str(sender_id),
+            "username": username,
+            "display_name": display_name,
+            "avatar_url": avatar_url,
+        },
+        "body": "این پیام حذف شده است." if is_deleted else body,
+        "is_mine": str(sender_id) == str(current_user_id),
+        "is_deleted": is_deleted,
+        "created_at": created_at.isoformat() if created_at else None,
+        "updated_at": updated_at.isoformat() if updated_at else None,
+    }
+
+
+CHALLENGE_MESSAGE_SELECT = """
+    SELECT
+        cm.id,
+        cm.challenge_id,
+        cm.sender_id,
+        u.username,
+        COALESCE(
+            NULLIF(BTRIM(up.display_name), ''),
+            NULLIF(BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+            u.username
+        ) AS display_name,
+        up.avatar_url,
+        cm.body,
+        cm.created_at,
+        cm.updated_at,
+        cm.deleted_at
+    FROM public.challenge_messages AS cm
+    INNER JOIN public.users AS u
+        ON u.id = cm.sender_id
+    LEFT JOIN public.user_profiles AS up
+        ON up.user_id = u.id
+"""
+
+
+@transaction.atomic
+def get_challenge_messages(
+    user_id,
+    challenge_id,
+    page=1,
+    page_size=30,
+):
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+    page, page_size, offset = _parse_message_pagination(page, page_size)
+
+    with connection.cursor() as cursor:
+        _ensure_active_challenge_participant(
+            cursor,
+            user_id,
+            challenge_id,
+        )
+
+        cursor.execute(
+            """
+            UPDATE public.challenge_participants
+            SET last_read_at = CURRENT_TIMESTAMP
+            WHERE challenge_id = %s
+              AND user_id = %s
+              AND status = 'active'
+            """,
+            [challenge_id, user_id],
+        )
+
+        cursor.execute(
+            """
+            SELECT COUNT(*)
+            FROM public.challenge_messages
+            WHERE challenge_id = %s
+              AND deleted_at IS NULL
+            """,
+            [challenge_id],
+        )
+        total_count = int(cursor.fetchone()[0] or 0)
+
+        cursor.execute(
+            CHALLENGE_MESSAGE_SELECT
+            + """
+            WHERE cm.challenge_id = %s
+              AND cm.deleted_at IS NULL
+            ORDER BY cm.created_at DESC, cm.id DESC
+            LIMIT %s OFFSET %s
+            """,
+            [challenge_id, page_size, offset],
+        )
+        rows = cursor.fetchall()
+
+    total_pages = ceil(total_count / page_size) if total_count else 0
+
+    return {
+        "challenge_id": challenge_id,
+        "count": total_count,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "next_page": page + 1 if page < total_pages else None,
+        "previous_page": page - 1 if page > 1 and total_pages else None,
+        "messages": [
+            _serialize_challenge_message(row, user_id)
+            for row in rows
+        ],
+    }
+
+
+@transaction.atomic
+def create_challenge_message(user_id, challenge_id, body):
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+    body = _validate_challenge_message_body(body)
+
+    with connection.cursor() as cursor:
+        _ensure_active_challenge_participant(
+            cursor,
+            user_id,
+            challenge_id,
+        )
+
+        cursor.execute(
+            """
+            INSERT INTO public.challenge_messages (
+                challenge_id,
+                sender_id,
+                body
+            )
+            VALUES (%s, %s, %s)
+            RETURNING id
+            """,
+            [challenge_id, user_id, body],
+        )
+        message_id = cursor.fetchone()[0]
+
+        cursor.execute(
+            CHALLENGE_MESSAGE_SELECT
+            + """
+            WHERE cm.id = %s
+              AND cm.challenge_id = %s
+            """,
+            [message_id, challenge_id],
+        )
+        row = cursor.fetchone()
+
+    return _serialize_challenge_message(row, user_id)
+
+
+@transaction.atomic
+def update_challenge_message(user_id, challenge_id, message_id, body):
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+    message_id = _parse_uuid(message_id, "message_id")
+    body = _validate_challenge_message_body(body)
+
+    with connection.cursor() as cursor:
+        _ensure_active_challenge_participant(
+            cursor,
+            user_id,
+            challenge_id,
+        )
+
+        cursor.execute(
+            """
+            UPDATE public.challenge_messages
+            SET body = %s
+            WHERE id = %s
+              AND challenge_id = %s
+              AND sender_id = %s
+              AND deleted_at IS NULL
+            RETURNING id
+            """,
+            [body, message_id, challenge_id, user_id],
+        )
+        updated = cursor.fetchone()
+
+        if updated is None:
+            raise LookupError(
+                "پیام پیدا نشد یا اجازه ویرایش آن را ندارید."
+            )
+
+        cursor.execute(
+            CHALLENGE_MESSAGE_SELECT
+            + """
+            WHERE cm.id = %s
+              AND cm.challenge_id = %s
+            """,
+            [message_id, challenge_id],
+        )
+        row = cursor.fetchone()
+
+    return _serialize_challenge_message(row, user_id)
+
+
+@transaction.atomic
+def delete_challenge_message(user_id, challenge_id, message_id):
+    user_id = _parse_uuid(user_id, "user_id")
+    challenge_id = _parse_uuid(challenge_id, "challenge_id")
+    message_id = _parse_uuid(message_id, "message_id")
+
+    with connection.cursor() as cursor:
+        _ensure_active_challenge_participant(
+            cursor,
+            user_id,
+            challenge_id,
+        )
+
+        cursor.execute(
+            """
+            UPDATE public.challenge_messages
+            SET deleted_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+              AND challenge_id = %s
+              AND sender_id = %s
+              AND deleted_at IS NULL
+            RETURNING id
+            """,
+            [message_id, challenge_id, user_id],
+        )
+        row = cursor.fetchone()
+
+    if row is None:
+        raise LookupError(
+            "پیام پیدا نشد یا اجازه حذف آن را ندارید."
+        )
+
+    return {
+        "id": str(row[0]),
+        "is_deleted": True,
     }

@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     "analytics.apps.AnalyticsConfig",
     "gamification.apps.GamificationConfig",
     "challenges.apps.ChallengesConfig",
+    "notifications.apps.NotificationsConfig",
 ]
 
 MIDDLEWARE = [

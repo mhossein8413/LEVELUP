@@ -15,6 +15,10 @@ from challenges.services import (
     join_challenge,
     leave_challenge,
     get_challenge_leaderboard,
+    get_challenge_messages,
+    create_challenge_message,
+    update_challenge_message,
+    delete_challenge_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -433,5 +437,156 @@ class ChallengeLeaderboardAPIView(APIView):
                     "success": False,
                     "message": "خطایی هنگام دریافت رتبه‌بندی چالش رخ داد.",
                 },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+class ChallengeMessageListCreateAPIView(APIView):
+    """List recent challenge messages or send a new message."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, challenge_id):
+        try:
+            result = get_challenge_messages(
+                user_id=request.user.pk,
+                challenge_id=challenge_id,
+                page=request.query_params.get("page", 1),
+                page_size=request.query_params.get("page_size", 30),
+            )
+            return Response(
+                {
+                    "success": True,
+                    "message": "پیام‌های چالش با موفقیت دریافت شدند.",
+                    **result,
+                },
+                status=status.HTTP_200_OK,
+            )
+        except PermissionError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        except ValueError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception:
+            logger.exception("Failed to retrieve challenge messages.")
+            return Response(
+                {"success": False, "message": "خطا در دریافت پیام‌های چالش."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+    def post(self, request, challenge_id):
+        try:
+            message = create_challenge_message(
+                user_id=request.user.pk,
+                challenge_id=challenge_id,
+                body=request.data.get("body"),
+            )
+            return Response(
+                {
+                    "success": True,
+                    "message": "پیام با موفقیت ارسال شد.",
+                    "chat_message": message,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+        except PermissionError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        except ValueError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception:
+            logger.exception("Failed to create challenge message.")
+            return Response(
+                {"success": False, "message": "خطا در ارسال پیام چالش."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+class ChallengeMessageDetailAPIView(APIView):
+    """Edit or soft-delete a message owned by the authenticated sender."""
+
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, challenge_id, message_id):
+        try:
+            message = update_challenge_message(
+                user_id=request.user.pk,
+                challenge_id=challenge_id,
+                message_id=message_id,
+                body=request.data.get("body"),
+            )
+            return Response(
+                {
+                    "success": True,
+                    "message": "پیام با موفقیت ویرایش شد.",
+                    "chat_message": message,
+                },
+                status=status.HTTP_200_OK,
+            )
+        except PermissionError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        except ValueError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except LookupError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except Exception:
+            logger.exception("Failed to update challenge message.")
+            return Response(
+                {"success": False, "message": "خطا در ویرایش پیام."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+    def delete(self, request, challenge_id, message_id):
+        try:
+            result = delete_challenge_message(
+                user_id=request.user.pk,
+                challenge_id=challenge_id,
+                message_id=message_id,
+            )
+            return Response(
+                {
+                    "success": True,
+                    "message": "پیام با موفقیت حذف شد.",
+                    "chat_message": result,
+                },
+                status=status.HTTP_200_OK,
+            )
+        except PermissionError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        except ValueError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except LookupError as exc:
+            return Response(
+                {"success": False, "message": str(exc)},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except Exception:
+            logger.exception("Failed to delete challenge message.")
+            return Response(
+                {"success": False, "message": "خطا در حذف پیام."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )

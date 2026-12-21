@@ -2319,6 +2319,7 @@ def get_weekly_habit_matrix(user_id, week_of=None):
 
                 COUNT(*) FILTER (
                     WHERE status = 'completed'
+                          AND verification_status = 'approved'
                 ) AS completed_count,
 
                 COUNT(*) FILTER (
@@ -2328,6 +2329,7 @@ def get_weekly_habit_matrix(user_id, week_of=None):
                 COALESCE(
                     SUM(duration_seconds) FILTER (
                         WHERE status = 'completed'
+                          AND verification_status = 'approved'
                     ),
                     0
                 ) AS duration_seconds,
@@ -2335,12 +2337,14 @@ def get_weekly_habit_matrix(user_id, week_of=None):
                 COALESCE(
                     SUM(quantity) FILTER (
                         WHERE status = 'completed'
+                          AND verification_status = 'approved'
                     ),
                     0
                 ) AS quantity,
 
                 MAX(unit) FILTER (
                     WHERE status = 'completed'
+                          AND verification_status = 'approved'
                 ) AS unit
 
             FROM public.activity_records
@@ -2953,6 +2957,7 @@ def get_monthly_habit_heatmap(user_id, month=None):
 
                     COUNT(*) FILTER (
                         WHERE status = 'completed'
+                          AND verification_status = 'approved'
                     ) AS completed_count,
 
                     COUNT(*) FILTER (
@@ -2962,6 +2967,7 @@ def get_monthly_habit_heatmap(user_id, month=None):
                     COALESCE(
                         SUM(duration_seconds) FILTER (
                             WHERE status = 'completed'
+                          AND verification_status = 'approved'
                         ),
                         0
                     ) AS duration_seconds,
@@ -2969,12 +2975,14 @@ def get_monthly_habit_heatmap(user_id, month=None):
                     COALESCE(
                         SUM(quantity) FILTER (
                             WHERE status = 'completed'
+                          AND verification_status = 'approved'
                         ),
                         0
                     ) AS quantity,
 
                     MAX(unit) FILTER (
                         WHERE status = 'completed'
+                          AND verification_status = 'approved'
                     ) AS unit
 
                 FROM public.activity_records

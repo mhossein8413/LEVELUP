@@ -85,3 +85,59 @@ class CalculateLevelProgressTests(SimpleTestCase):
 
         with self.assertRaises(ValueError):
             _calculate_level_progress_from_levels(100, invalid_levels)
+
+
+from datetime import date, timedelta
+
+from .rewards import _calculate_streak_values
+
+
+class StreakCalculationTests(SimpleTestCase):
+    def test_protected_day_can_bridge_a_single_gap(self):
+        first_day = date(2026, 12, 1)
+        effective_days = [
+            first_day,
+            first_day + timedelta(days=1),
+            first_day + timedelta(days=2),  # Explicitly protected rescue day.
+            first_day + timedelta(days=3),  # Real activity day after rescue.
+        ]
+
+        result = _calculate_streak_values(
+            effective_days,
+            first_day + timedelta(days=3),
+        )
+
+        self.assertEqual(result["current_streak"], 4)
+        self.assertEqual(result["longest_streak"], 4)
+
+    def test_a_gap_without_a_protected_day_breaks_the_current_streak(self):
+        first_day = date(2026, 12, 1)
+        effective_days = [
+            first_day,
+            first_day + timedelta(days=1),
+            first_day + timedelta(days=3),
+        ]
+
+        result = _calculate_streak_values(
+            effective_days,
+            first_day + timedelta(days=3),
+        )
+
+        self.assertEqual(result["current_streak"], 1)
+        self.assertEqual(result["longest_streak"], 2)
+
+    def test_a_rescued_streak_is_not_current_after_multiple_new_missed_days(self):
+        first_day = date(2026, 12, 1)
+        effective_days = [
+            first_day,
+            first_day + timedelta(days=1),
+            first_day + timedelta(days=2),
+        ]
+
+        result = _calculate_streak_values(
+            effective_days,
+            first_day + timedelta(days=5),
+        )
+
+        self.assertEqual(result["current_streak"], 0)
+        self.assertEqual(result["longest_streak"], 3)

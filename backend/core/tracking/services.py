@@ -297,9 +297,8 @@ def create_activity_record(user_id, data):
     """
 Create a completed manual activity for the authenticated user.
 
-verification_status defaults to pending in the database.
-
-Dashboard calculations include all verification statuses.
+User-entered activities are immediately accepted after backend validation.
+They do not require a separate staff approval step.
 """
     user_id = _parse_uuid(user_id, "user_id")
     if not isinstance(data, dict):
@@ -403,7 +402,9 @@ INSERT INTO public.activity_records (
 
     note,
 
-    local_date
+    local_date,
+
+    verified_at
 
 )
 
@@ -417,11 +418,13 @@ VALUES (
 
     'completed',
 
-    'pending',
+    'approved',
 
     %s,
 
-    %s
+    %s,
+
+    NOW()
 
 )
 
@@ -471,8 +474,10 @@ RETURNING id, created_at
     "local_date": today.isoformat(),
     "created_at": created_at.isoformat(),
 
+    "verification_status": "approved",
     "daily_goal_completed": reward_result["daily_goal_completed"],
     "streak": reward_result["streak"],
     "streak_length": reward_result["streak_length"],
+    "streak_rescue": reward_result.get("streak_rescue"),
     "xp": reward_result["xp"],
 }

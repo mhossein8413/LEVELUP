@@ -7,6 +7,8 @@ from decimal import Decimal
 from django.db import connection, transaction
 from django.utils import timezone
 
+from gamification.streak_rescue import complete_rescue_for_activity
+
 
 STREAK_BONUS_RULE = "daily_streak_bonus"
 
@@ -219,12 +221,23 @@ def _recalculate_user_streak(cursor, user_id):
 
     cursor.execute(
         """
-        SELECT local_date
-        FROM public.user_streak_days
-        WHERE user_id = %s
-        ORDER BY local_date ASC
+        SELECT streak_date
+        FROM (
+            SELECT local_date AS streak_date
+            FROM public.user_streak_days
+            WHERE user_id = %s
+
+            UNION
+
+            SELECT protected_date AS streak_date
+            FROM public.streak_rescue_challenges
+            WHERE user_id = %s
+              AND status = 'completed'
+              AND protected_date IS NOT NULL
+        ) AS effective_streak_days
+        ORDER BY streak_date ASC
         """,
-        [user_id],
+        [user_id, user_id],
     )
 
     days = [
@@ -291,11 +304,22 @@ def _get_streak_length_ending_on(cursor, user_id, local_date):
 
     cursor.execute(
         """
-        SELECT local_date
-        FROM public.user_streak_days
-        WHERE user_id = %s
+        SELECT streak_date
+        FROM (
+            SELECT local_date AS streak_date
+            FROM public.user_streak_days
+            WHERE user_id = %s
+
+            UNION
+
+            SELECT protected_date AS streak_date
+            FROM public.streak_rescue_challenges
+            WHERE user_id = %s
+              AND status = 'completed'
+              AND protected_date IS NOT NULL
+        ) AS effective_streak_days
         """,
-        [user_id],
+        [user_id, user_id],
     )
 
     qualifying_days = {
@@ -485,6 +509,7 @@ def _is_daily_goal_completed(
           AND habit_id = %s
           AND local_date = %s
           AND status = 'completed'
+          AND verification_status = 'approved'
         """,
         [
             user_id,
@@ -676,6 +701,16 @@ def register_completed_activity_rewards(
             activity_created_at=activity_created_at,
         )
 
+        # A rescue is completed only when this real activity makes the
+        # accepted micro-mission reach its personalized threshold.
+        streak_rescue = complete_rescue_for_activity(
+            cursor,
+            user_id=user_id,
+            activity_id=activity_id,
+            habit_id=habit_id,
+            local_date=local_date,
+        )
+
         streak = _recalculate_user_streak(
             cursor,
             user_id,
@@ -704,18 +739,21 @@ def register_completed_activity_rewards(
             habit_title=habit_title or activity_title,
         )
 
-    total_xp = daily_goal_xp + streak_bonus_xp
+    streak_rescue_xp = int(streak_rescue.get("reward_xp", 0)) if streak_rescue else 0
+    total_xp = daily_goal_xp + streak_bonus_xp + streak_rescue_xp
 
     return {
         "daily_goal_completed": daily_goal_completed,
         "streak": streak,
         "streak_length": streak_length,
+        "streak_rescue": streak_rescue,
         "xp": {
             # Retained as zero for compatibility with callers expecting
             # the previous response shape. Per-activity XP is disabled.
             "activity": 0,
             "daily_goal": daily_goal_xp,
             "streak_bonus": streak_bonus_xp,
+            "streak_rescue": streak_rescue_xp,
             "total": total_xp,
         },
     }
