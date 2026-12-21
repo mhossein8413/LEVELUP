@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     "gamification.apps.GamificationConfig",
     "challenges.apps.ChallengesConfig",
     "notifications.apps.NotificationsConfig",
+    "community.apps.CommunityConfig",
 ]
 
 MIDDLEWARE = [
