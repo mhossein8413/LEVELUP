@@ -4,6 +4,8 @@ import {
   useState,
 } from "react";
 
+import { getMediaUrl } from "../../utils/media";
+
 /* =========================================
    Constants
 ========================================= */
@@ -382,9 +384,10 @@ function LeaderboardUserModal({
     ? user.public_habits
     : [];
 
-  const avatarUrl =
+  const avatarUrl = getMediaUrl(
     profile.avatar_url ||
-    user.avatar_url;
+    user.avatar_url
+  );
 
   const bio =
     profile.bio ||
@@ -807,7 +810,7 @@ export default function LeaderboardPage() {
                         >
                           {user.avatar_url ? (
                             <img
-                              src={user.avatar_url}
+                              src={getMediaUrl(user.avatar_url)}
                               alt=""
                               className="h-10 w-10 rounded-full object-cover"
                             />

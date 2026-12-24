@@ -7,7 +7,7 @@ meets a personalized micro-mission.
 
 import json
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -105,6 +105,7 @@ def _build_personalized_mission(cursor, user_id, today):
         """
         SELECT
             h.id,
+            h.activity_type_id,
             h.title,
             h.goal_direction,
             at.name,
@@ -161,7 +162,7 @@ def _build_personalized_mission(cursor, user_id, today):
     history_start = today - timedelta(days=HISTORY_DAYS)
     for row in habit_rows:
         (
-            habit_id, title, goal_direction, activity_type_name,
+            habit_id, activity_type_id, title, goal_direction, activity_type_name,
             tracking_mode, default_unit, target_value, goal_unit,
             scheduled_weekdays,
         ) = row
@@ -169,6 +170,8 @@ def _build_personalized_mission(cursor, user_id, today):
         if target <= 0:
             continue
         unit = goal_unit or default_unit
+        if tracking_mode in ("count", "quantity") and unit != default_unit:
+            continue
 
         cursor.execute(
             """
@@ -218,14 +221,21 @@ def _build_personalized_mission(cursor, user_id, today):
             )
             required_seconds = max(1, required_seconds)
             capacity = min(float(median_seconds / Decimal(target_seconds)), 1.0) if target_seconds else 0.0
+            # habit_goals.target_value is NUMERIC(12,2). Round the displayed
+            # amount upward so converting the stored goal back to seconds can
+            # never fall below the actual rescue threshold (especially for hours).
+            required_display_value = _ceil_decimal(
+                Decimal(required_seconds) / Decimal(factor),
+                2,
+            )
             plan = {
                 "tracking_mode": "duration",
                 "unit": unit,
                 "goal_target_value": float(target),
                 "required_duration_seconds": required_seconds,
-                "required_display_value": round(required_seconds / factor, 2),
+                "required_display_value": float(required_display_value),
             }
-            mission_text = f"حداقل {round(required_seconds / factor, 2):g} {unit} فعالیت واقعی ثبت کن."
+            mission_text = f"حداقل {required_display_value.normalize():g} {unit} فعالیت واقعی ثبت کن."
 
         elif tracking_mode in ("count", "quantity"):
             matching = [
@@ -272,10 +282,14 @@ def _build_personalized_mission(cursor, user_id, today):
         ]
         if last_date:
             reason_parts.append(f"آخرین ثبت آن {days_since_last} روز پیش بوده")
+        has_recent_history = bool(active_dates)
+        if not has_recent_history:
+            reason_parts.append("برای این عادت در ۱۴ روز اخیر سابقه ثبت‌شده‌ای نداریم؛ این پیشنهاد با اطمینان پایین ارائه می‌شود")
         reason = "؛ ".join(reason_parts) + "."
 
         candidates.append({
             "habit_id": str(habit_id),
+            "activity_type_id": str(activity_type_id),
             "habit_title": title,
             "activity_type_name": activity_type_name,
             "tracking_mode": tracking_mode,
@@ -284,6 +298,8 @@ def _build_personalized_mission(cursor, user_id, today):
             "unit": unit,
             "score": score,
             "adherence_percent": round(adherence * 100, 2),
+            "confidence": "normal" if has_recent_history else "low",
+            "confidence_label": "بر اساس سابقه ثبت‌شده" if has_recent_history else "اطمینان پایین؛ بدون سابقه اخیر",
             "reason": reason,
             "mission_text": mission_text,
             "plan_data": plan,
@@ -294,6 +310,7 @@ def _build_personalized_mission(cursor, user_id, today):
 
     candidates.sort(
         key=lambda item: (
+            item["confidence"] == "normal",
             item["score"],
             item["adherence_percent"],
             item["habit_title"],
@@ -364,8 +381,9 @@ def get_streak_rescue_state(user_id):
             timezone_name, user_tz, local_now, today = _user_clock(cursor, user_id)
             active_row = _get_active_rescue(cursor, user_id, timezone.now())
             if active_row:
+                active_plan = active_row[12] or {}
                 return {
-                    "mode": "repair",
+                    "mode": active_plan.get("rescue_mode", "repair"),
                     "state": active_row[7],
                     "eligible": True,
                     "timezone": timezone_name,
@@ -438,6 +456,8 @@ def get_streak_rescue_state(user_id):
                     "timezone": timezone_name,
                     "today": today.isoformat(),
                     "last_qualifying_date": last_qualifying_date.isoformat(),
+                    "protected_date": last_qualifying_date.isoformat(),
+                    "streak_at_trigger": _run_ending_on(effective_dates, last_qualifying_date),
                     "rescue": None,
                     "recommendation": candidate,
                     "message": "برای جلوگیری از قطع‌شدن زنجیره، مأموریت کوتاه امروز را انجام بده.",
@@ -506,6 +526,173 @@ def get_streak_rescue_state(user_id):
             }
 
 
+def _rescue_goal_target(plan_data):
+    tracking_mode = plan_data.get("tracking_mode")
+    if tracking_mode == "duration":
+        value = plan_data.get("required_display_value")
+        unit = plan_data.get("unit")
+    elif tracking_mode in ("count", "quantity"):
+        value = plan_data.get("required_quantity")
+        unit = plan_data.get("unit")
+    elif tracking_mode == "boolean":
+        value = 1
+        unit = None
+    else:
+        raise ValueError("نوع مأموریت نجات پشتیبانی نمی‌شود.")
+
+    try:
+        target = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("هدف مأموریت نجات معتبر نیست.")
+    if not target.is_finite() or target <= 0:
+        raise ValueError("هدف مأموریت نجات باید بزرگ‌تر از صفر باشد.")
+    return target, unit
+
+
+def _create_one_day_rescue_habit(
+    cursor,
+    *,
+    user_id,
+    rescue_id,
+    source_habit_id,
+    trigger_date,
+    plan_data,
+    local_now,
+):
+    """Create a private one-day habit, daily goal and today's time window."""
+    existing = plan_data.get("auto_created_habit")
+    if existing and existing.get("id"):
+        return existing, plan_data
+
+    cursor.execute(
+        """
+        SELECT h.activity_type_id, h.title, h.goal_direction,
+               at.tracking_mode, at.default_unit
+        FROM public.habits AS h
+        INNER JOIN public.activity_types AS at
+            ON at.id = h.activity_type_id
+        WHERE h.id = %s AND h.user_id = %s
+        """,
+        [source_habit_id, user_id],
+    )
+    source = cursor.fetchone()
+    if source:
+        activity_type_id, source_title, goal_direction, tracking_mode, default_unit = source
+    else:
+        activity_type_id = plan_data.get("activity_type_id")
+        if not activity_type_id:
+            raise ValueError("نوع فعالیت پیشنهاد نجات پیدا نشد.")
+        cursor.execute(
+            """
+            SELECT name, tracking_mode, default_unit
+            FROM public.activity_types
+            WHERE id = %s AND is_active = TRUE
+            """,
+            [activity_type_id],
+        )
+        activity_type = cursor.fetchone()
+        if not activity_type:
+            raise ValueError("نوع فعالیت مأموریت نجات دیگر فعال نیست.")
+        source_title = (plan_data.get("recommendation") or {}).get("habit_title") or activity_type[0]
+        goal_direction = "increase"
+        tracking_mode, default_unit = activity_type[1], activity_type[2]
+
+    if str(plan_data.get("tracking_mode")) != str(tracking_mode):
+        raise ValueError("نوع ثبت فعالیت عادت پیشنهادی تغییر کرده است؛ لطفاً پیشنهاد جدید بگیر.")
+
+    goal_target, goal_unit = _rescue_goal_target(plan_data)
+    if tracking_mode == "boolean":
+        goal_unit = None
+    elif tracking_mode == "duration":
+        goal_unit = goal_unit or default_unit
+        if _duration_factor(goal_unit) is None:
+            raise ValueError("واحد زمانی هدف مأموریت پشتیبانی نمی‌شود.")
+    else:
+        goal_unit = goal_unit or default_unit
+        # Count/quantity activities are stored with the activity type's
+        # default unit by tracking.services._prepare_activity_measurement.
+        if goal_unit != default_unit:
+            raise ValueError("واحد هدف مأموریت با نوع فعالیت هماهنگ نیست.")
+
+    local_date = trigger_date
+    local_start = local_now.time().replace(microsecond=0)
+    local_end = time(23, 59, 59)
+    if local_start >= local_end:
+        raise ValueError("زمان کافی برای اجرای مأموریت امروز باقی نمانده است.")
+
+    title_base = str(source_title or "مأموریت استمرار").strip()
+    habit_title = f"{title_base[:130]} - نجات استمرار"
+    description = (
+        "این عادت به‌صورت خودکار و فقط برای امروز، برای تکمیل مأموریت نجات زنجیره استمرار ساخته شده است."
+    )
+
+    cursor.execute(
+        """
+        INSERT INTO public.habits (
+            user_id, activity_type_id, title, description,
+            goal_direction, visibility, start_date, end_date, status
+        )
+        VALUES (%s, %s, %s, %s, %s, 'private', %s, %s, 'active')
+        RETURNING id
+        """,
+        [
+            user_id, activity_type_id, habit_title, description,
+            goal_direction, local_date, local_date,
+        ],
+    )
+    habit_id = cursor.fetchone()[0]
+
+    cursor.execute(
+        """
+        INSERT INTO public.habit_goals (
+            habit_id, period_type, target_value, unit, valid_from, valid_to
+        )
+        VALUES (%s, 'daily', %s, %s, %s, %s)
+        """,
+        [habit_id, goal_target, goal_unit, local_date, local_date],
+    )
+
+    cursor.execute(
+        """
+        INSERT INTO public.habit_schedules (
+            habit_id, weekday, start_time, end_time, is_active
+        )
+        VALUES (%s, %s, %s, %s, TRUE)
+        """,
+        [habit_id, _project_weekday(local_date), local_start, local_end],
+    )
+
+    auto_habit = {
+        "id": str(habit_id),
+        "title": habit_title,
+        "activity_type_id": str(activity_type_id),
+        "tracking_mode": tracking_mode,
+        "goal_target_value": float(goal_target),
+        "unit": goal_unit,
+        "start_date": local_date.isoformat(),
+        "end_date": local_date.isoformat(),
+        "weekday": _project_weekday(local_date),
+        "start_time": local_start.isoformat(),
+        "end_time": local_end.isoformat(),
+        "schedule_is_one_day": True,
+    }
+    updated_plan = dict(plan_data)
+    updated_plan["activity_type_id"] = str(activity_type_id)
+    updated_plan["source_habit_id"] = str(source_habit_id)
+    updated_plan["auto_created_habit"] = auto_habit
+
+    cursor.execute(
+        """
+        UPDATE public.streak_rescue_challenges
+        SET target_habit_id = %s,
+            plan_data = %s::jsonb
+        WHERE id = %s AND user_id = %s
+        """,
+        [habit_id, json.dumps(updated_plan, ensure_ascii=False), rescue_id, user_id],
+    )
+    return auto_habit, updated_plan
+
+
 @transaction.atomic
 def create_streak_rescue_offer(user_id):
     user_id = _uuid(user_id)
@@ -517,12 +704,15 @@ def create_streak_rescue_offer(user_id):
         state = get_streak_rescue_state(user_id)
         if state.get("rescue"):
             return state["rescue"]
-        if state.get("mode") != "repair" or not state.get("eligible"):
+        rescue_mode = state.get("mode")
+        if rescue_mode not in ("protect", "repair") or not state.get("eligible"):
             raise ValueError(state.get("message") or "در حال حاضر شرایط نجات استریک را نداری.")
 
         today = date.fromisoformat(state["today"])
         recommendation = state["recommendation"]
-        protected_date = date.fromisoformat(state["protected_date"])
+        protected_date = date.fromisoformat(
+            state.get("protected_date") or state["last_qualifying_date"]
+        )
         timezone_name = state["timezone"]
         try:
             user_tz = ZoneInfo(timezone_name)
@@ -530,31 +720,41 @@ def create_streak_rescue_offer(user_id):
             user_tz = ZoneInfo("UTC")
         expires_at = datetime.combine(today, time.max).replace(tzinfo=user_tz)
 
-        cursor.execute(
-            "SELECT xp_amount FROM public.xp_reward_rules WHERE rule_code = %s AND is_active = TRUE LIMIT 1",
-            [RESCUE_RULE_CODE],
-        )
-        rule = cursor.fetchone()
-        reward_xp = int(rule[0]) if rule else 0
-        if reward_xp <= 0:
-            raise ValueError("قانون پاداش نجات استریک در تنظیمات XP فعال نیست.")
+        if rescue_mode == "repair":
+            cursor.execute(
+                "SELECT xp_amount FROM public.xp_reward_rules WHERE rule_code = %s AND is_active = TRUE LIMIT 1",
+                [RESCUE_RULE_CODE],
+            )
+            rule = cursor.fetchone()
+            reward_xp = int(rule[0]) if rule else 0
+            if reward_xp <= 0:
+                raise ValueError("قانون پاداش نجات استریک در تنظیمات XP فعال نیست.")
+        else:
+            # Protection keeps an unbroken streak alive, so it does not pay a
+            # separate rescue reward; the normal activity/streak rules still apply.
+            reward_xp = 0
 
         mission = dict(recommendation["plan_data"])
-        mission["algorithm_version"] = "adaptive_micro_mission_v1"
+        mission["algorithm_version"] = "adaptive_micro_mission_v2"
+        mission["rescue_mode"] = rescue_mode
+        mission["activity_type_id"] = recommendation.get("activity_type_id")
+        mission["source_habit_id"] = recommendation["habit_id"]
         mission["recommendation"] = {
             "score": recommendation["score"],
             "adherence_percent": recommendation["adherence_percent"],
+            "confidence": recommendation.get("confidence", "normal"),
+            "confidence_label": recommendation.get("confidence_label", ""),
             "reason": recommendation["reason"],
             "mission_text": recommendation["mission_text"],
             "activity_type_name": recommendation["activity_type_name"],
+            "habit_title": recommendation["habit_title"],
         }
         mission["protected_date"] = protected_date.isoformat()
 
         title = f"ماموریت نجات استریک: {recommendation['habit_title']}"
         description = (
-            f"برای احیای زنجیره {state['streak_at_trigger']} روزه، "
-            f"{recommendation['mission_text']} "
-            "این مأموریت باید امروز با یک فعالیت واقعی ثبت شود."
+            f"برای {'حفظ' if rescue_mode == 'protect' else 'احیای'} زنجیره استمرار، "
+            f"{recommendation['mission_text']} این مأموریت فقط برای امروز فعال است."
         )
         cursor.execute(
             """
@@ -564,7 +764,7 @@ def create_streak_rescue_offer(user_id):
                 expires_at, protected_date, strategy_code, plan_data
             )
             VALUES (%s, %s, %s, %s, %s, %s, 'offered', %s, %s, %s,
-                    'adaptive_micro_mission_v1', %s::jsonb)
+                    %s, %s::jsonb)
             ON CONFLICT (user_id, trigger_date) DO NOTHING
             RETURNING id, trigger_date, protected_date,
                       current_streak_at_trigger, target_habit_id,
@@ -572,9 +772,10 @@ def create_streak_rescue_offer(user_id):
                       accepted_at, completed_at, plan_data
             """,
             [
-                user_id, today, state["streak_at_trigger"],
+                user_id, today, state.get("streak_at_trigger") or 1,
                 recommendation["habit_id"], title, description,
                 reward_xp, expires_at, protected_date,
+                "adaptive_protect_v1" if rescue_mode == "protect" else "adaptive_micro_mission_v2",
                 json.dumps(mission, ensure_ascii=False),
             ],
         )
@@ -592,7 +793,7 @@ def create_streak_rescue_offer(user_id):
             """,
             [
                 user_id,
-                "یک فرصت برای احیای استریک داری",
+                "یک مأموریت خودکار برای استمرار آماده است",
                 description,
                 json.dumps({"rescue_id": str(row[0]), "protected_date": protected_date.isoformat()}, ensure_ascii=False),
             ],
@@ -608,7 +809,8 @@ def accept_streak_rescue_offer(user_id, rescue_id):
     with connection.cursor() as cursor:
         cursor.execute(
             """
-            SELECT id, status, expires_at
+            SELECT id, status, expires_at, target_habit_id,
+                   trigger_date, plan_data
             FROM public.streak_rescue_challenges
             WHERE id = %s AND user_id = %s
             FOR UPDATE
@@ -618,10 +820,10 @@ def accept_streak_rescue_offer(user_id, rescue_id):
         row = cursor.fetchone()
         if not row:
             raise ValueError("ماموریت نجات پیدا نشد.")
-        _, current_status, expires_at = row
-        if current_status == "accepted":
-            return {"id": rescue_id, "status": "accepted"}
-        if current_status != "offered":
+
+        _, current_status, expires_at, source_or_rescue_habit_id, trigger_date, plan_data = row
+        plan_data = plan_data or {}
+        if current_status not in ("offered", "accepted"):
             raise ValueError("این ماموریت دیگر قابل پذیرش نیست.")
         if expires_at <= now:
             cursor.execute(
@@ -629,17 +831,138 @@ def accept_streak_rescue_offer(user_id, rescue_id):
                 [rescue_id],
             )
             raise ValueError("مهلت این ماموریت به پایان رسیده است.")
+
+        timezone_name, user_tz, local_now, today = _user_clock(cursor, user_id)
+        if today != trigger_date:
+            raise ValueError("این مأموریت فقط در تاریخ ثبت‌شده و تا پایان همان روز قابل فعال‌سازی است.")
+
+        # When this is a legacy offer without source_habit_id in plan_data,
+        # target_habit_id still points to the original suggested habit.
+        source_habit_id = plan_data.get("source_habit_id") or str(source_or_rescue_habit_id)
+        auto_habit, updated_plan = _create_one_day_rescue_habit(
+            cursor,
+            user_id=user_id,
+            rescue_id=rescue_id,
+            source_habit_id=source_habit_id,
+            trigger_date=trigger_date,
+            plan_data=plan_data,
+            local_now=local_now,
+        )
+
         cursor.execute(
             """
             UPDATE public.streak_rescue_challenges
-            SET status = 'accepted', accepted_at = NOW()
+            SET status = 'accepted',
+                accepted_at = COALESCE(accepted_at, NOW()),
+                target_habit_id = %s,
+                plan_data = %s::jsonb
             WHERE id = %s AND user_id = %s
             RETURNING accepted_at
             """,
-            [rescue_id, user_id],
+            [auto_habit["id"], json.dumps(updated_plan, ensure_ascii=False), rescue_id, user_id],
         )
         accepted_at = cursor.fetchone()[0]
-        return {"id": rescue_id, "status": "accepted", "accepted_at": accepted_at.isoformat()}
+        return {
+            "id": rescue_id,
+            "status": "accepted",
+            "accepted_at": accepted_at.isoformat(),
+            "auto_created_habit": auto_habit,
+        }
+
+
+@transaction.atomic
+def complete_streak_rescue_mission(user_id, rescue_id):
+    """Self-attest a completed micro-mission with one click and record it through
+    the normal activity/reward pipeline. No arbitrary values are accepted from the client.
+    """
+    user_id = _uuid(user_id)
+    rescue_id = _uuid(rescue_id, "rescue_id")
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT id, status, expires_at, trigger_date, target_habit_id,
+                   reward_xp, plan_data, title
+            FROM public.streak_rescue_challenges
+            WHERE id = %s AND user_id = %s
+            """,
+            [rescue_id, user_id],
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise ValueError("ماموریت نجات پیدا نشد.")
+
+        # Do not lock the rescue row here. create_activity_record locks the
+        # habit and then the user before complete_rescue_for_activity locks
+        # the rescue row. Keeping the same lock order prevents deadlocks with
+        # a normal activity submission for this temporary rescue habit.
+        _, current_status, expires_at, trigger_date, habit_id, reward_xp, plan_data, rescue_title = row
+        if current_status == "completed":
+            return {
+                "id": rescue_id,
+                "status": "completed",
+                "already_completed": True,
+                "reward_xp": int(reward_xp),
+            }
+        if current_status != "accepted":
+            raise ValueError("ابتدا باید مأموریت نجات را فعال کنی.")
+        if expires_at <= timezone.now():
+            raise ValueError("مهلت این مأموریت به پایان رسیده است.")
+
+        _, _, _, today = _user_clock(cursor, user_id)
+        if today != trigger_date:
+            raise ValueError("این مأموریت فقط تا پایان امروز قابل تکمیل است.")
+        if not habit_id:
+            raise ValueError("عادت خودکار مأموریت پیدا نشد. پیشنهاد را دوباره فعال کن.")
+
+        plan_data = plan_data or {}
+        auto_habit = plan_data.get("auto_created_habit") or {}
+        activity_type_id = plan_data.get("activity_type_id") or auto_habit.get("activity_type_id")
+        if not activity_type_id:
+            raise ValueError("نوع فعالیت مأموریت نجات مشخص نیست.")
+
+        activity_data = {
+            "activity_type_id": str(activity_type_id),
+            "habit_id": str(habit_id),
+            "title": auto_habit.get("title") or rescue_title,
+            "outcome": "success",
+            "note": "تکمیل مأموریت نجات با تأیید کاربر و ثبت خودکار مقدار هدف از پیش تعیین‌شده.",
+        }
+        tracking_mode = plan_data.get("tracking_mode")
+        target_value = Decimal(str(auto_habit.get("goal_target_value") or 0))
+        if tracking_mode == "duration":
+            factor = _duration_factor(auto_habit.get("unit") or plan_data.get("unit"))
+            if factor is None or target_value <= 0:
+                raise ValueError("هدف زمانی مأموریت نجات معتبر نیست.")
+            duration_seconds = int((target_value * Decimal(factor)).to_integral_value(rounding=ROUND_CEILING))
+            activity_data["duration_minutes"] = float(Decimal(duration_seconds) / Decimal(60))
+        elif tracking_mode in ("count", "quantity"):
+            if target_value <= 0:
+                raise ValueError("هدف عددی مأموریت نجات معتبر نیست.")
+            activity_data["quantity"] = float(target_value)
+            activity_data["unit"] = auto_habit.get("unit") or plan_data.get("unit")
+        elif tracking_mode == "boolean":
+            activity_data["completed"] = True
+        else:
+            raise ValueError("نوع ثبت فعالیت مأموریت پشتیبانی نمی‌شود.")
+
+        from tracking.services import create_activity_record
+
+        activity = create_activity_record(user_id, activity_data)
+        rescue_result = activity.get("streak_rescue") or {}
+        if rescue_result.get("status") != "completed":
+            raise ValueError("فعالیت ثبت شد اما شرط مأموریت نجات کامل نشد؛ عملیات بازگردانی شد.")
+
+        return {
+            "id": rescue_id,
+            "status": "completed",
+            "already_completed": False,
+            "reward_xp": int(rescue_result.get("reward_xp", 0)),
+            "protected_date": rescue_result.get("protected_date"),
+            "activity": activity,
+            "streak": activity.get("streak"),
+            "xp": activity.get("xp"),
+        }
 
 
 @transaction.atomic
@@ -750,30 +1073,38 @@ def complete_rescue_for_activity(cursor, *, user_id, activity_id, habit_id, loca
         },
         ensure_ascii=False,
     )
+    awarded_xp = 0
+    if int(reward_xp) > 0:
+        cursor.execute(
+            """
+            INSERT INTO public.xp_transactions (
+                user_id, amount, transaction_type, source_id, source_date,
+                description, metadata, created_by, rule_code, status,
+                streak_rescue_challenge_id
+            )
+            VALUES (
+                %s, %s, 'streak_rescue_reward', %s, %s,
+                %s, %s::jsonb, NULL, %s, 'awarded', %s
+            )
+            ON CONFLICT (user_id, streak_rescue_challenge_id)
+                WHERE transaction_type = 'streak_rescue_reward'
+            DO NOTHING
+            RETURNING amount
+            """,
+            [
+                user_id, int(reward_xp), rescue_id, protected_date,
+                "پاداش احیای زنجیره استمرار", metadata,
+                RESCUE_RULE_CODE, rescue_id,
+            ],
+        )
+        reward_row = cursor.fetchone()
+        awarded_xp = int(reward_row[0]) if reward_row else 0
+
+    # The temporary one-day habit should move to completed after its mission.
     cursor.execute(
-        """
-        INSERT INTO public.xp_transactions (
-            user_id, amount, transaction_type, source_id, source_date,
-            description, metadata, created_by, rule_code, status,
-            streak_rescue_challenge_id
-        )
-        VALUES (
-            %s, %s, 'streak_rescue_reward', %s, %s,
-            %s, %s::jsonb, NULL, %s, 'awarded', %s
-        )
-        ON CONFLICT (user_id, streak_rescue_challenge_id)
-            WHERE transaction_type = 'streak_rescue_reward'
-        DO NOTHING
-        RETURNING amount
-        """,
-        [
-            user_id, int(reward_xp), rescue_id, protected_date,
-            "پاداش احیای زنجیره استمرار", metadata,
-            RESCUE_RULE_CODE, rescue_id,
-        ],
+        "UPDATE public.habits SET status = 'completed', updated_at = NOW() WHERE id = %s AND user_id = %s",
+        [habit_id, user_id],
     )
-    reward_row = cursor.fetchone()
-    awarded_xp = int(reward_row[0]) if reward_row else 0
 
     cursor.execute(
         """
@@ -783,7 +1114,11 @@ def complete_rescue_for_activity(cursor, *, user_id, activity_id, habit_id, loca
         [
             user_id,
             "استریک با موفقیت احیا شد",
-            f"مأموریت «{title}» انجام شد و {awarded_xp} XP دریافت کردی.",
+            (
+                f"مأموریت «{title}» انجام شد و {awarded_xp} XP دریافت کردی."
+                if awarded_xp > 0
+                else f"مأموریت «{title}» انجام شد و استمرار امروزت حفظ شد."
+            ),
             json.dumps({"rescue_id": str(rescue_id), "reward_xp": awarded_xp}, ensure_ascii=False),
         ],
     )

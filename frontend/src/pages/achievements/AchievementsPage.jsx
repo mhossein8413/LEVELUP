@@ -8,7 +8,8 @@ import {
 
 } from "../../features/gamification/hooks/useGamification";
 
-import StreakRescueSection from "../../features/gamification/components/StreakRescueSection"; 
+import StreakRescueSection from "../../features/gamification/components/StreakRescueSection";
+import AchievementBadgesSection from "../../features/gamification/components/AchievementBadgesSection"; 
 
 const TRANSACTION_FILTERS = [
 
@@ -1106,7 +1107,7 @@ function AchievementsPage() {
 
       />
 
-      <BadgesUnavailableSection />
+      <AchievementBadgesSection />
 
       <StreakRescueSection />
 

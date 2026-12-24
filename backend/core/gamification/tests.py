@@ -88,6 +88,7 @@ class CalculateLevelProgressTests(SimpleTestCase):
 
 
 from datetime import date, timedelta
+from unittest.mock import patch
 
 from .rewards import _calculate_streak_values
 
@@ -141,3 +142,58 @@ class StreakCalculationTests(SimpleTestCase):
 
         self.assertEqual(result["current_streak"], 0)
         self.assertEqual(result["longest_streak"], 3)
+
+    def test_yesterday_activity_keeps_the_streak_alive_for_one_day(self):
+        first_day = date(2026, 12, 1)
+        effective_days = [
+            first_day,
+            first_day + timedelta(days=1),
+            first_day + timedelta(days=2),
+        ]
+
+        result = _calculate_streak_values(
+            effective_days,
+            first_day + timedelta(days=3),
+        )
+
+        self.assertEqual(result["current_streak"], 3)
+        self.assertEqual(result["longest_streak"], 3)
+
+
+class GamificationSummaryStreakRefreshTests(SimpleTestCase):
+    @patch("gamification.services.calculate_level_progress")
+    @patch("gamification.services.connection.cursor")
+    @patch("gamification.rewards.refresh_user_streak")
+    def test_summary_refreshes_streak_before_returning_cached_values(
+        self,
+        refresh_streak,
+        cursor_factory,
+        calculate_level,
+    ):
+        user_id = "af52ff56-8279-45e4-b08f-a2829144615c"
+        refreshed_streak = {
+            "current_streak": 0,
+            "longest_streak": 3,
+            "last_activity_date": "2026-12-20",
+        }
+        refresh_streak.return_value = refreshed_streak
+
+        cursor = cursor_factory.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (125,)
+        calculate_level.return_value = {
+            "level": 2,
+            "name": "تازه‌کار",
+            "xp_in_current_level": 25,
+            "xp_required_for_next_level": 200,
+            "xp_remaining_to_next_level": 175,
+            "progress_percent": 12.5,
+            "is_max_level": False,
+        }
+
+        from .services import get_gamification_summary
+
+        result = get_gamification_summary(user_id)
+
+        refresh_streak.assert_called_once_with(user_id)
+        self.assertEqual(result["streak"]["current_streak"], 0)
+        self.assertEqual(result["streak"]["longest_streak"], 3)

@@ -1,6 +1,7 @@
 
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import DatePickerModule from "react-multi-date-picker";
 import TimePickerModule from "react-multi-date-picker/plugins/time_picker";
@@ -9,6 +10,7 @@ import persian from "react-date-object/calendars/persian";
 import persian_fa from "react-date-object/locales/persian_fa";
 
 import { useActivityTypes } from "../../features/goals/hooks/useGoalsData";
+import challengeService from "../../services/challengeService";
 
 
 /* =========================================
@@ -111,6 +113,17 @@ function toLocalDateTimeValue(date) {
     `${pad(date.getHours())}:` +
     `${pad(date.getMinutes())}`
   );
+}
+
+
+function toIsoDateTime(value) {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    throw new Error("یکی از تاریخ‌ها یا ساعت‌ها معتبر نیست.");
+  }
+
+  return date.toISOString();
 }
 
 
@@ -355,6 +368,9 @@ function ChallengePreview({
   form,
   category,
   onBack,
+  onSubmit,
+  isSubmitting = false,
+  submitError = "",
 }) {
   const difficulty = DIFFICULTIES.find(
     (item) => item.value === form.difficulty_level
@@ -499,11 +515,20 @@ function ChallengePreview({
         </span>
 
         <p className="text-xs leading-6 text-on-surface-variant">
-          پیش‌نمایش اطلاعات فرم انجام شده است.
-          ثبت نهایی چالش بعد از آماده‌شدن API ایجاد چالش فعال خواهد شد.
+          اطلاعات چالش را بررسی کن. پس از ثبت نهایی، چالش در فهرست چالش‌های تو قرار می‌گیرد.
         </p>
 
       </div>
+
+
+      {submitError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-error/20 bg-error-container/40 px-4 py-3 text-sm leading-6 text-on-error-container"
+        >
+          {submitError}
+        </div>
+      )}
 
 
       <div className="flex flex-col-reverse gap-3 sm:flex-row">
@@ -525,16 +550,16 @@ function ChallengePreview({
 
         <button
           type="button"
-          disabled
-          title="ثبت نهایی پس از آماده‌شدن API فعال می‌شود."
-          className="flex flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-bold text-white opacity-60"
+          onClick={onSubmit}
+          disabled={isSubmitting}
+          className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-bold text-white transition hover:bg-primary-container disabled:cursor-not-allowed disabled:opacity-60"
         >
 
           <span className="material-symbols-outlined text-lg">
-            add_circle
+            {isSubmitting ? "hourglass_top" : "add_circle"}
           </span>
 
-          ثبت نهایی چالش
+          {isSubmitting ? "در حال ثبت چالش..." : "ثبت نهایی چالش"}
 
         </button>
 
@@ -551,12 +576,40 @@ function ChallengePreview({
 
 export default function CreateChallengePage() {
   const activityTypesQuery = useActivityTypes();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const [form, setForm] = useState(createInitialForm);
 
   const [formError, setFormError] = useState("");
 
   const [showPreview, setShowPreview] = useState(false);
+
+
+  const createMutation = useMutation({
+    mutationFn: (payload) => challengeService.create(payload),
+    onSuccess: async (response) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["challenges", "mine"] }),
+        queryClient.invalidateQueries({ queryKey: ["challenges", "explore"] }),
+      ]);
+
+      const challengeId = response?.challenge?.id;
+
+      if (challengeId) {
+        navigate(`/challenges/${challengeId}`, {
+          state: {
+            challenge: response.challenge,
+            from: "/challenges",
+          },
+          replace: true,
+        });
+        return;
+      }
+
+      navigate("/challenges", { replace: true });
+    },
+  });
 
 
   /* Categories */
@@ -585,6 +638,7 @@ export default function CreateChallengePage() {
 
   const handleChange = (event) => {
     const { name, value } = event.target;
+    createMutation.reset();
 
     setForm((previous) => ({
       ...previous,
@@ -596,6 +650,8 @@ export default function CreateChallengePage() {
 
 
   const handleDateChange = (name, value) => {
+    createMutation.reset();
+
     setForm((previous) => ({
       ...previous,
       [name]: value,
@@ -719,6 +775,32 @@ export default function CreateChallengePage() {
   };
 
 
+  const handleCreate = () => {
+    try {
+      createMutation.mutate({
+        title: form.title.trim(),
+        description: form.description.trim(),
+        category_id: form.category_id,
+        visibility: form.visibility,
+        competition_mode: "individual",
+        difficulty_level: form.difficulty_level,
+        reward_xp: Number(form.reward_xp || 0),
+        start_at: toIsoDateTime(form.start_at),
+        end_at: toIsoDateTime(form.end_at),
+        join_deadline: toIsoDateTime(form.join_deadline),
+        max_participants:
+          form.max_participants.trim() === ""
+            ? null
+            : Number(form.max_participants),
+      });
+    } catch (error) {
+      setFormError(
+        error?.message || "اطلاعات چالش معتبر نیست. دوباره بررسی کن."
+      );
+    }
+  };
+
+
   /* =====================================
      Preview
   ===================================== */
@@ -765,6 +847,13 @@ export default function CreateChallengePage() {
           form={form}
           category={selectedCategory}
           onBack={() => setShowPreview(false)}
+          onSubmit={handleCreate}
+          isSubmitting={createMutation.isPending}
+          submitError={
+            createMutation.error?.response?.data?.message ||
+            createMutation.error?.message ||
+            ""
+          }
         />
 
       </div>
@@ -1009,6 +1098,7 @@ export default function CreateChallengePage() {
                     type="button"
                     aria-pressed={selected}
                     onClick={() => {
+                      createMutation.reset();
                       setForm((previous) => ({
                         ...previous,
                         visibility: option.value,
@@ -1101,6 +1191,7 @@ export default function CreateChallengePage() {
                     type="button"
                     aria-pressed={selected}
                     onClick={() => {
+                      createMutation.reset();
                       setForm((previous) => ({
                         ...previous,
                         difficulty_level: difficulty.value,

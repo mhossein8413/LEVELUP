@@ -22,6 +22,7 @@ import ChallengeDetailsPage from "../../pages/challenges/ChallengeDetailsPage";
 import LeaderboardPage from "../../pages/leaderboard/LeaderboardPage";
 import FocusTimerPage from "../../pages/focus/FocusTimerPage";
 import FriendsAndGroupsPage from "../../pages/friends/FriendsAndGroupsPage";
+import GroupChatPage from "../../pages/friends/GroupChatPage";
 import SocialFeedPage from "../../pages/social/SocialFeedPage";
 import AchievementsPage from "../../pages/achievements/AchievementsPage";
 import AnalyticsPage from "../../pages/analytics/AnalyticsPage";
@@ -94,6 +95,11 @@ function AppRouter() {
           <Route
           path="/friends-and-groups"
           element={<FriendsAndGroupsPage />}
+          />
+
+          <Route
+            path="/groups/:groupId/chat"
+            element={<GroupChatPage />}
           />
 
           <Route

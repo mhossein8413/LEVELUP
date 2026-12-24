@@ -1,547 +1,182 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import socialFeedService from "../../services/socialFeedService";
+import communityService from "../../services/communityService";
 
-const FEED_FILTERS = [
-  { id: "all", label: "همه دوستان", icon: "group" },
-  { id: "groups", label: "حلقه‌های عضو من", icon: "groups" },
-  { id: "achievements", label: "دستاوردها", icon: "workspace_premium" },
-  { id: "challenges", label: "چالش‌های مشترک", icon: "flag" },
+const FILTERS = [
+  ["all", "همه فعالیت‌ها", "dynamic_feed"],
+  ["groups", "گروه‌های من", "groups"],
+  ["achievements", "دستاوردها", "workspace_premium"],
+  ["challenges", "چالش‌ها", "flag"],
 ];
+const CONTEXTS = [["goal", "هدف"], ["challenge", "چالش"], ["focus", "تمرکز"]];
+const REACTIONS = [["cheer", "👏", "تشویق"], ["inspiring", "💡", "الهام‌بخش"], ["fire", "🔥", "آتشین"]];
 
-const POST_CONTEXTS = [
-  { id: "goal", label: "اتصال به هدف", icon: "track_changes" },
-  { id: "challenge", label: "تگ چالش", icon: "flag" },
-  { id: "focus", label: "سشن تمرکز", icon: "timer" },
-];
+function n(value) { return Number(value || 0).toLocaleString("fa-IR"); }
+function when(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat("fa-IR", { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+function errorText(error) { return error?.response?.data?.message || error?.message || "عملیات انجام نشد."; }
 
-function Icon({ children, className = "" }) {
-  return (
-    <span className={`material-symbols-outlined ${className}`}>
-      {children}
-    </span>
-  );
+function Author({ person }) {
+  const name = person?.display_name || person?.username || "کاربر LEVEL UP";
+  return <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary-fixed text-sm font-bold text-primary">{person?.avatar_url ? <img src={person.avatar_url} alt={name} className="h-full w-full object-cover" /> : name.slice(0, 1)}</div>;
 }
 
-function StatusPill({ children }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-3 py-1 text-xs font-medium text-on-surface-variant">
-      <span className="h-1.5 w-1.5 rounded-full bg-outline" />
-      {children}
-    </span>
+function CommentsPanel({ post, queryClient }) {
+  const [body, setBody] = useState("");
+  const [replyTo, setReplyTo] = useState(null);
+  const queryKey = ["social", "comments", post.id];
+  const query = useQuery({
+    queryKey,
+    queryFn: async () => {
+      const response = await socialFeedService.getComments(post.id, { page: 1, page_size: 50 });
+      if (!response?.success) throw new Error(response?.message || "دریافت دیدگاه‌ها ناموفق بود.");
+      return response.comments || [];
+    },
+    staleTime: 10_000,
+  });
+  const createMutation = useMutation({
+    mutationFn: () => socialFeedService.createComment(post.id, { body: body.trim(), ...(replyTo ? { parent_comment_id: replyTo } : {}) }),
+    onSuccess: () => { setBody(""); setReplyTo(null); queryClient.invalidateQueries({ queryKey }); queryClient.invalidateQueries({ queryKey: ["social", "feed"] }); },
+  });
+  const updateMutation = useMutation({
+    mutationFn: ({ commentId, text }) => socialFeedService.updateComment(commentId, text),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+  });
+  const deleteMutation = useMutation({
+    mutationFn: socialFeedService.deleteComment,
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey }); queryClient.invalidateQueries({ queryKey: ["social", "feed"] }); },
+  });
+  const comments = query.data || [];
+  const roots = comments.filter((item) => !item.parent_comment_id);
+  const replies = comments.filter((item) => item.parent_comment_id);
+
+  const renderComment = (comment, isReply = false) => (
+    <div key={comment.id} className={`flex gap-2 ${isReply ? "mr-8 mt-2" : "mt-3"}`}>
+      <Author person={comment.author} />
+      <div className="min-w-0 flex-1 rounded-xl bg-surface-container-low p-3">
+        <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-bold text-on-surface">{comment.author?.display_name || comment.author?.username || "کاربر"}</span><span className="text-[10px] text-outline">{when(comment.created_at)}</span></div>
+        <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-6 text-on-surface-variant">{comment.body}</p>
+        <div className="mt-2 flex flex-wrap gap-3 text-[10px] font-semibold text-primary">
+          {!isReply && <button type="button" onClick={() => setReplyTo(comment.id)}>پاسخ</button>}
+          {comment.is_mine && <button type="button" onClick={() => { const text = window.prompt("متن جدید دیدگاه:", comment.body); if (text?.trim() && text.trim() !== comment.body) updateMutation.mutate({ commentId: comment.id, text: text.trim() }); }}>ویرایش</button>}
+          {comment.is_mine && <button type="button" onClick={() => { if (window.confirm("دیدگاه حذف شود؟")) deleteMutation.mutate(comment.id); }}>حذف</button>}
+        </div>
+        {replies.filter((reply) => reply.parent_comment_id === comment.id).map((reply) => renderComment(reply, true))}
+      </div>
+    </div>
   );
-}
 
-function MetricCard({ icon, label }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/10 p-3">
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
-        <Icon className="text-xl">{icon}</Icon>
-      </div>
-
-      <div className="min-w-0">
-        <p className="text-xs text-primary-fixed">{label}</p>
-        <p className="mt-1 text-lg font-bold">—</p>
-      </div>
+    <div className="mt-4 border-t border-outline-variant/20 pt-4">
+      {query.isLoading ? <p className="text-xs text-on-surface-variant">در حال دریافت دیدگاه‌ها...</p> : query.isError ? <p className="text-xs text-error">{errorText(query.error)} <button onClick={() => query.refetch()} className="font-bold underline">تلاش دوباره</button></p> : roots.length === 0 ? <p className="text-xs text-on-surface-variant">هنوز دیدگاهی ثبت نشده است.</p> : roots.map((comment) => renderComment(comment))}
+      {replyTo && <div className="mt-3 flex items-center justify-between rounded-lg bg-primary-fixed/40 px-3 py-2 text-[10px] text-primary"><span>در حال پاسخ به دیدگاه</span><button type="button" onClick={() => setReplyTo(null)} className="font-bold">لغو پاسخ</button></div>}
+      <form onSubmit={(event) => { event.preventDefault(); if (body.trim()) createMutation.mutate(); }} className="mt-3 flex gap-2">
+        <input value={body} onChange={(event) => setBody(event.target.value)} maxLength={500} placeholder={replyTo ? "پاسخ خود را بنویس..." : "دیدگاه خود را بنویس..."} className="min-w-0 flex-1 rounded-xl bg-surface-container-low px-3 py-2.5 text-xs outline-none focus:ring-2 focus:ring-primary/20" />
+        <button type="submit" disabled={!body.trim() || createMutation.isPending} className="rounded-xl bg-primary px-4 py-2 text-xs font-bold text-white disabled:opacity-40">ارسال</button>
+      </form>
+      {(createMutation.isError || updateMutation.isError || deleteMutation.isError) && <p className="mt-2 text-[10px] text-error">{errorText(createMutation.error || updateMutation.error || deleteMutation.error)}</p>}
     </div>
   );
 }
 
-function SectionTitle({ icon, title, action }) {
+function PostCard({ post, queryClient }) {
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const reactionMutation = useMutation({
+    mutationFn: (reaction) => reaction ? socialFeedService.toggleReaction(post.id, reaction) : socialFeedService.removeReaction(post.id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["social", "feed"] }),
+  });
+  const deleteMutation = useMutation({
+    mutationFn: () => socialFeedService.deletePost(post.id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["social"] }),
+  });
+  const updateMutation = useMutation({
+    mutationFn: (content) => socialFeedService.updatePost(post.id, { content }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["social", "feed"] }),
+  });
+
   return (
-    <div className="flex items-center justify-between gap-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <Icon className="text-2xl text-primary">{icon}</Icon>
-
-        <h2 className="truncate text-base font-bold text-on-surface">
-          {title}
-        </h2>
+    <article className="rounded-2xl bg-white p-4 shadow-sm sm:p-5">
+      <header className="flex items-start gap-3">
+        <Author person={post.author} />
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-extrabold text-on-surface">{post.author?.display_name || post.author?.username || "کاربر"}</p><p className="mt-1 text-[10px] text-on-surface-variant">{when(post.created_at)} · {({ public: "عمومی", friends: "دوستان", private: "خصوصی", group: "گروهی" })[post.visibility] || post.visibility}</p></div>
+        {post.is_mine && <div className="flex gap-2 text-[10px] font-bold text-primary"><button type="button" onClick={() => { const text = window.prompt("متن جدید پست:", post.content); if (text?.trim() && text.trim() !== post.content) updateMutation.mutate(text.trim()); }}>ویرایش</button><button type="button" onClick={() => { if (window.confirm("پست حذف شود؟")) deleteMutation.mutate(); }} className="text-error">حذف</button></div>}
+      </header>
+      <p className="mt-4 whitespace-pre-wrap break-words text-sm leading-8 text-on-surface">{post.content}</p>
+      {post.context_tags?.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{post.context_tags.map((tag) => <span key={tag} className="rounded-full bg-primary-fixed/60 px-2.5 py-1 text-[10px] font-semibold text-primary">#{({ goal: "هدف", challenge: "چالش", focus: "تمرکز" })[tag] || tag}</span>)}</div>}
+      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-outline-variant/15 pt-3">
+        {REACTIONS.map(([id, emoji, label]) => <button key={id} type="button" onClick={() => reactionMutation.mutate(post.my_reaction === id ? null : id)} className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${post.my_reaction === id ? "bg-primary-fixed text-primary" : "bg-surface-container-low text-on-surface-variant hover:bg-surface-container"}`} title={label}>{emoji} {n(post.reaction_counts?.[id])}</button>)}
+        <button type="button" onClick={() => setCommentsOpen((value) => !value)} className="mr-auto inline-flex items-center gap-1 rounded-xl bg-surface-container-low px-3 py-2 text-xs font-semibold text-on-surface-variant"><span className="material-symbols-outlined text-base">chat_bubble_outline</span>{n(post.comments_count)} دیدگاه</button>
       </div>
-
-      {action}
-    </div>
+      {(reactionMutation.isError || deleteMutation.isError || updateMutation.isError) && <p className="mt-2 text-[10px] text-error">{errorText(reactionMutation.error || deleteMutation.error || updateMutation.error)}</p>}
+      {commentsOpen && <CommentsPanel post={post} queryClient={queryClient} />}
+    </article>
   );
 }
 
-function EmptyFeed({ activeFilter }) {
-  const descriptions = {
-    all: "وقتی دوستان شما فعالیتی را به اشتراک بگذارند، اینجا نمایش داده می‌شود.",
-    groups: "فعالیت‌های عمومی گروه‌هایی که عضو آن‌ها هستید در این قسمت قرار می‌گیرند.",
-    achievements: "دستاوردهای به‌اشتراک‌گذاشته‌شده دوستان در این قسمت نمایش داده می‌شوند.",
-    challenges: "پیشرفت چالش‌هایی که با دوستانتان دنبال می‌کنید در اینجا دیده می‌شود.",
-  };
-
-  return (
-    <div className="rounded-2xl border border-dashed border-outline/30 bg-white px-5 py-12 text-center shadow-sm">
-      <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-primary-fixed text-primary">
-        <Icon className="text-3xl">dynamic_feed</Icon>
-      </div>
-
-      <h3 className="mt-4 text-base font-bold text-on-surface">
-        هنوز فعالیتی برای نمایش وجود ندارد
-      </h3>
-
-      <p className="mx-auto mt-2 max-w-md text-sm leading-7 text-on-surface-variant">
-        {descriptions[activeFilter]}
-      </p>
-
-      <div className="mx-auto mt-5 max-w-lg">
-        <StatusPill>
-          دریافت پست‌ها پس از اتصال API فعال می‌شود
-        </StatusPill>
-      </div>
-    </div>
-  );
-}
-
-function PostComposer() {
+export default function SocialFeedPage() {
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState("all");
   const [content, setContent] = useState("");
   const [visibility, setVisibility] = useState("friends");
-  const [selectedContexts, setSelectedContexts] = useState([]);
-  const [feedback, setFeedback] = useState("");
-
-  const trimmedContent = content.trim();
-
-  const toggleContext = (contextId) => {
-    setSelectedContexts((current) =>
-      current.includes(contextId)
-        ? current.filter((item) => item !== contextId)
-        : [...current, contextId]
-    );
-  };
-
-  const handleSubmit = (event) => {
-    event.preventDefault();
-
-    if (!trimmedContent) {
-      setFeedback("ابتدا متن پیشرفت خود را بنویسید.");
-      return;
-    }
-
-    setFeedback(
-      "پیش‌نویس شما آماده است، اما هنوز منتشر نشده است. انتشار پست به API جریان اجتماعی نیاز دارد."
-    );
-  };
-
-  const handleCopyDraft = async () => {
-    if (!trimmedContent) {
-      setFeedback("متنی برای کپی کردن وجود ندارد.");
-      return;
-    }
-
-    try {
-      await navigator.clipboard.writeText(content);
-      setFeedback("متن پیش‌نویس کپی شد.");
-    } catch {
-      setFeedback("امکان کپی خودکار وجود ندارد. متن را دستی انتخاب کنید.");
-    }
-  };
-
-  return (
-    <section className="rounded-2xl bg-white p-4 shadow-sm sm:p-5">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-bold text-on-surface">
-            اشتراک‌گذاری پیشرفت
-          </h2>
-
-          <p className="mt-1 text-xs leading-6 text-on-surface-variant">
-            یک قدم مثبت از مسیر امروزت را با دیگران به اشتراک بگذار.
-          </p>
-        </div>
-
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary-fixed text-primary">
-          <Icon className="text-2xl">edit_note</Icon>
-        </div>
-      </div>
-
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <textarea
-          value={content}
-          onChange={(event) => {
-            setContent(event.target.value);
-            setFeedback("");
-          }}
-          maxLength={1000}
-          rows={4}
-          placeholder="امروز چه پیشرفتی داشتی؟ تجربه یا دستاوردت را بنویس..."
-          aria-label="متن پیش‌نویس پست"
-          className="w-full resize-y rounded-xl border border-outline/15 bg-surface-container-low p-4 text-sm leading-7 text-on-surface outline-none transition placeholder:text-outline focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/10"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-on-surface-variant">
-            {content.length.toLocaleString("fa-IR")} از ۱۰۰۰ کاراکتر
-          </span>
-
-          <button
-            type="button"
-            onClick={() => {
-              setContent("");
-              setSelectedContexts([]);
-              setFeedback("");
-            }}
-            disabled={!content && selectedContexts.length === 0}
-            className="text-xs font-semibold text-on-surface-variant transition hover:text-error disabled:opacity-40"
-          >
-            پاک کردن پیش‌نویس
-          </button>
-        </div>
-
-        <div className="space-y-2">
-          <p className="text-xs font-semibold text-on-surface-variant">
-            زمینه فعالیت
-          </p>
-
-          <div className="flex flex-wrap gap-2">
-            {POST_CONTEXTS.map((context) => {
-              const selected = selectedContexts.includes(context.id);
-
-              return (
-                <button
-                  key={context.id}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => toggleContext(context.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition ${
-                    selected
-                      ? "bg-primary-fixed text-primary"
-                      : "bg-surface-container text-on-surface-variant hover:bg-surface-container-high"
-                  }`}
-                >
-                  <Icon className="text-lg">{context.icon}</Icon>
-                  {context.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {selectedContexts.length > 0 && (
-            <p className="text-xs leading-6 text-on-surface-variant">
-              زمینه‌های انتخاب‌شده فقط در پیش‌نویس محلی نگهداری می‌شوند و هنوز
-              به هدف، چالش یا سشن واقعی متصل نشده‌اند.
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-3 border-t border-outline/10 pt-4 sm:flex-row sm:items-center sm:justify-between">
-          <label className="flex items-center gap-2 text-sm text-on-surface-variant">
-            <Icon className="text-xl">shield</Icon>
-
-            <span>مخاطبان پیش‌نویس:</span>
-
-            <select
-              value={visibility}
-              onChange={(event) => setVisibility(event.target.value)}
-              className="rounded-lg bg-surface-container px-2 py-2 text-xs font-semibold text-on-surface outline-none focus:ring-2 focus:ring-primary/20"
-            >
-              <option value="friends">دوستان</option>
-              <option value="private">فقط خودم</option>
-              <option value="public">عمومی</option>
-            </select>
-          </label>
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleCopyDraft}
-              disabled={!trimmedContent}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-surface-container px-4 py-2.5 text-xs font-semibold text-on-surface-variant transition hover:bg-surface-container-high disabled:opacity-40"
-            >
-              <Icon className="text-lg">content_copy</Icon>
-              کپی متن
-            </button>
-
-            <button
-              type="submit"
-              disabled={!trimmedContent}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-primary-container disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              پیش‌نمایش انتشار
-              <Icon className="text-lg">send</Icon>
-            </button>
-          </div>
-        </div>
-
-        {feedback && (
-          <p
-            role="status"
-            className="rounded-xl bg-surface-container-low p-3 text-xs leading-6 text-on-surface-variant"
-          >
-            {feedback}
-          </p>
-        )}
-
-        <div className="flex items-start gap-2 rounded-xl bg-primary-fixed/40 p-3 text-xs leading-6 text-on-primary-fixed-variant">
-          <Icon className="mt-0.5 shrink-0 text-lg">info</Icon>
-
-          <p>
-            سطح دسترسی انتخابی فعلاً فقط برای پیش‌نویس است. هیچ پستی ذخیره یا
-            برای دیگران ارسال نمی‌شود تا سرویس انتشار و کنترل حریم خصوصی
-            پیاده‌سازی شود.
-          </p>
-        </div>
-      </form>
-    </section>
-  );
-}
-
-function FeedFilters({ activeFilter, onChange }) {
-  return (
-    <div className="flex gap-2 overflow-x-auto pb-1">
-      {FEED_FILTERS.map((filter) => {
-        const active = activeFilter === filter.id;
-
-        return (
-          <button
-            key={filter.id}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(filter.id)}
-            className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition ${
-              active
-                ? "bg-primary text-white shadow-sm"
-                : "bg-white text-on-surface-variant hover:bg-surface-container"
-            }`}
-          >
-            <Icon className="text-lg">{filter.icon}</Icon>
-            {filter.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function AccountabilityCard() {
-  return (
-    <section className="rounded-2xl bg-white p-5 shadow-sm">
-      <SectionTitle
-        icon="handshake"
-        title="همراهان تعهد متقابل"
-      />
-
-      <p className="mt-3 text-sm leading-7 text-on-surface-variant">
-        دوستانی که در مسیر عادت‌ها و هدف‌های مشترک همراه شما هستند، در این
-        بخش دیده می‌شوند.
-      </p>
-
-      <div className="mt-4 rounded-xl bg-surface-container-low px-4 py-5 text-center">
-        <Icon className="text-3xl text-outline">group_add</Icon>
-
-        <p className="mt-2 text-sm font-semibold text-on-surface">
-          هنوز همراهی برای نمایش وجود ندارد
-        </p>
-
-        <p className="mt-1 text-xs leading-6 text-on-surface-variant">
-          فهرست همراهان پس از اتصال سرویس دوستان دریافت می‌شود.
-        </p>
-      </div>
-
-      <Link
-        to="/friends-and-groups"
-        className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-primary-fixed px-3 py-2.5 text-xs font-semibold text-primary transition hover:bg-primary hover:text-white"
-      >
-        <Icon className="text-lg">group_add</Icon>
-        رفتن به دوستان و گروه‌ها
-      </Link>
-    </section>
-  );
-}
-
-function InspirationCard() {
-  return (
-    <section className="rounded-2xl bg-white p-5 shadow-sm">
-      <SectionTitle
-        icon="format_quote"
-        title="یادآوری امروز"
-      />
-
-      <div className="mt-4 space-y-3">
-        <div className="rounded-xl border-r-4 border-primary bg-surface-container-low p-3">
-          <p className="text-sm leading-7 text-on-surface">
-            لازم نیست هر روز عالی باشی؛ کافی است قدم کوچکی در مسیر درست برداری.
-          </p>
-
-          <p className="mt-2 text-xs font-semibold text-primary">
-            پیام انگیزشی LEVEL UP
-          </p>
-        </div>
-
-        <div className="rounded-xl border-r-4 border-secondary bg-surface-container-low p-3">
-          <p className="text-sm leading-7 text-on-surface">
-            پیشرفت پایدار از استمرار ساخته می‌شود، نه از مقایسه با دیگران.
-          </p>
-
-          <p className="mt-2 text-xs font-semibold text-secondary">
-            پیام انگیزشی LEVEL UP
-          </p>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function PrivacyCard() {
-  return (
-    <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-primary-container to-primary p-5 text-white shadow-sm">
-      <div className="pointer-events-none absolute -left-12 -top-12 h-36 w-36 rounded-full bg-white/10 blur-2xl" />
-
-      <div className="relative">
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15">
-          <Icon className="text-2xl">shield_person</Icon>
-        </div>
-
-        <h3 className="mt-4 text-base font-bold">
-          حریم خصوصی فعالیت‌ها
-        </h3>
-
-        <p className="mt-2 text-sm leading-7 text-white/85">
-          پیش از به‌اشتراک‌گذاری پیشرفت‌ها، تنظیمات نمایش پروفایل و فعالیت‌های
-          خود را بررسی کنید.
-        </p>
-
-        <Link
-          to="/profile?tab=settings"
-          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-primary transition hover:bg-primary-fixed"
-        >
-          بررسی تنظیمات حریم خصوصی
-          <Icon className="text-lg">arrow_back</Icon>
-        </Link>
-      </div>
-    </section>
-  );
-}
-
-function CommunityGuideline() {
-  return (
-    <div className="flex items-start gap-3 rounded-xl bg-surface-container-low p-4">
-      <Icon className="mt-0.5 shrink-0 text-xl text-secondary">
-        spa
-      </Icon>
-
-      <p className="text-xs leading-7 text-on-surface-variant">
-        در جامعه LEVEL UP، هدف از اشتراک‌گذاری فعالیت‌ها حمایت و الهام‌بخشیدن
-        به یکدیگر است. احترام به حریم خصوصی و پرهیز از مقایسه ناسالم همیشه
-        اولویت دارد.
-      </p>
-    </div>
-  );
-}
-
-function SocialFeedPage() {
-  const [activeFilter, setActiveFilter] = useState("all");
+  const [contexts, setContexts] = useState([]);
+  const [groupId, setGroupId] = useState("");
+  const groupsQuery = useQuery({
+    queryKey: ["community", "groups", "social-composer"],
+    queryFn: () => communityService.getMyGroups({ page: 1, page_size: 50 }),
+    enabled: visibility === "group",
+    staleTime: 30_000,
+  });
+  const summaryQuery = useQuery({ queryKey: ["social", "summary"], queryFn: socialFeedService.getSummary, staleTime: 20_000 });
+  const feedQuery = useInfiniteQuery({
+    queryKey: ["social", "feed", filter],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const response = await socialFeedService.getFeed({ filter, page: pageParam, page_size: 30 });
+      if (!response?.success) throw new Error(response?.message || "دریافت فید ناموفق بود.");
+      return response;
+    },
+    getNextPageParam: (lastPage) => lastPage?.next_page || undefined,
+    staleTime: 15_000,
+  });
+  const createMutation = useMutation({
+    mutationFn: () => socialFeedService.createPost({ content: content.trim(), visibility, context_tags: contexts, ...(visibility === "group" ? { group_id: groupId } : {}) }),
+    onSuccess: async () => { setContent(""); setContexts([]); setGroupId(""); await queryClient.invalidateQueries({ queryKey: ["social"] }); },
+  });
+  const posts = (feedQuery.data?.pages || []).flatMap((page) => page.posts || []);
+  const lastPage = feedQuery.data?.pages?.[feedQuery.data.pages.length - 1];
+  const summary = summaryQuery.data || {};
 
   return (
     <div dir="rtl" className="space-y-6">
-      {/* Header */}
-      <section className="relative overflow-hidden rounded-2xl bg-white p-5 shadow-sm sm:p-6">
-        <div className="pointer-events-none absolute -left-12 -top-12 h-48 w-48 rounded-full bg-primary-fixed/40 blur-3xl" />
-
-        <div className="pointer-events-none absolute -bottom-12 right-1/3 h-40 w-40 rounded-full bg-secondary-container/30 blur-3xl" />
-
-        <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-primary-fixed text-primary">
-              <Icon className="text-3xl">diversity_1</Icon>
-            </div>
-
-            <div>
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                <span className="rounded-full bg-secondary-container/40 px-2.5 py-1 text-xs font-semibold text-secondary">
-                  فضای همراهی مثبت
-                </span>
-
-                <StatusPill>
-                  فید اجتماعی هنوز متصل نیست
-                </StatusPill>
-              </div>
-
-              <h1 className="text-xl font-extrabold tracking-tight text-on-surface sm:text-2xl">
-                دیوار دستاوردها و همراهی جمعی
-              </h1>
-
-              <p className="mt-2 max-w-2xl text-sm leading-7 text-on-surface-variant">
-                رشد پایدار با حمایت یکدیگر؛ هر قدم کوچک شایسته توجه و انرژی
-                مثبت است.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-3 rounded-xl bg-surface-container-low px-4 py-3">
-            <Icon className="text-2xl text-primary">
-              volunteer_activism
-            </Icon>
-
-            <div>
-              <p className="text-xs text-on-surface-variant">
-                انرژی ارسالی امروز
-              </p>
-
-              <p className="mt-1 font-bold text-on-surface">—</p>
-            </div>
-          </div>
+      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-l from-primary to-primary-container p-6 text-white shadow-lg sm:p-8">
+        <div className="relative"><span className="rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold">رشد جمعی</span><h1 className="mt-4 text-2xl font-extrabold sm:text-3xl">جریان اجتماعی</h1><p className="mt-2 text-sm leading-7 text-white/80">قدم‌های مثبتت را به اشتراک بگذار و از مسیر دوستانت الهام بگیر.</p>
+          <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">{[["پست‌های امروز", summary.posts_today], ["انرژی فرستاده‌شده", summary.energy_sent_today], ["دوستان", summary.friends_count], ["گروه‌ها", summary.groups_count]].map(([label, value]) => <div key={label} className="rounded-xl bg-white/10 p-3"><p className="text-[10px] text-white/70">{label}</p><p className="mt-1 text-lg font-extrabold">{n(value)}</p></div>)}</div>
         </div>
       </section>
 
-      {/* Main layout */}
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-        {/* Feed */}
-        <main className="flex min-w-0 flex-col gap-5 lg:col-span-8">
-          <PostComposer />
+      <section className="rounded-2xl bg-white p-4 shadow-sm sm:p-5">
+        <div className="mb-4 flex items-center gap-3"><span className="material-symbols-outlined rounded-xl bg-primary-fixed p-3 text-xl text-primary">edit_note</span><div><h2 className="text-sm font-extrabold text-on-surface">اشتراک‌گذاری پیشرفت</h2><p className="mt-1 text-[11px] text-on-surface-variant">یک قدم از مسیر امروزت را با دیگران به اشتراک بگذار.</p></div></div>
+        <form onSubmit={(event) => { event.preventDefault(); if (content.trim()) createMutation.mutate(); }} className="space-y-3">
+          <textarea value={content} onChange={(event) => setContent(event.target.value)} rows={4} maxLength={1000} placeholder="امروز چه پیشرفتی داشتی؟" className="w-full resize-y rounded-xl bg-surface-container-low p-4 text-sm leading-7 outline-none focus:ring-2 focus:ring-primary/20" />
+          <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-[10px] text-outline">{n(content.length)} از ۱۰۰۰ نویسه</span><label className="flex items-center gap-2 text-xs text-on-surface-variant">مخاطب<select value={visibility} onChange={(event) => setVisibility(event.target.value)} className="rounded-lg bg-surface-container px-2 py-2 text-xs font-bold"><option value="friends">دوستان</option><option value="private">فقط خودم</option><option value="public">عمومی</option><option value="group">یک گروه مشخص</option></select></label></div>
+          {visibility === "group" && <label className="block space-y-2"><span className="text-xs font-bold text-on-surface-variant">گروه مقصد</span><select value={groupId} onChange={(event) => setGroupId(event.target.value)} className="w-full rounded-xl bg-surface-container-low px-3 py-3 text-xs outline-none"><option value="">انتخاب گروه...</option>{(groupsQuery.data?.groups || []).filter((group) => group.is_member && group.membership_status === "active").map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>{groupsQuery.isLoading && <span className="text-[10px] text-outline">در حال دریافت گروه‌ها...</span>}{groupsQuery.isError && <span className="text-[10px] text-error">دریافت گروه‌ها ناموفق بود.</span>}</label>}
+          <div className="flex flex-wrap gap-2">{CONTEXTS.map(([id, label]) => <button key={id} type="button" onClick={() => setContexts((value) => value.includes(id) ? value.filter((item) => item !== id) : [...value, id])} className={`rounded-lg px-3 py-2 text-[11px] font-semibold ${contexts.includes(id) ? "bg-primary-fixed text-primary" : "bg-surface-container-low text-on-surface-variant"}`}>#{label}</button>)}</div>
+          {createMutation.isError && <p className="text-xs text-error">{errorText(createMutation.error)}</p>}
+          <div className="flex justify-end"><button type="submit" disabled={!content.trim() || createMutation.isPending || (visibility === "group" && !groupId)} className="inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-3 text-xs font-bold text-white disabled:opacity-40">{createMutation.isPending ? "در حال انتشار..." : "انتشار پست"}<span className="material-symbols-outlined text-base">send</span></button></div>
+        </form>
+      </section>
 
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-base font-bold text-on-surface">
-                جریان فعالیت دوستان
-              </h2>
+      <nav className="flex flex-wrap gap-2 rounded-2xl bg-white p-3 shadow-sm">{FILTERS.map(([id, label, icon]) => <button key={id} type="button" onClick={() => setFilter(id)} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold ${filter === id ? "bg-primary text-white" : "bg-surface-container-low text-on-surface-variant"}`}><span className="material-symbols-outlined text-base">{icon}</span>{label}</button>)}</nav>
 
-              <StatusPill>
-                پست‌ها از سرور دریافت نمی‌شوند
-              </StatusPill>
-            </div>
-
-            <FeedFilters
-              activeFilter={activeFilter}
-              onChange={setActiveFilter}
-            />
-          </div>
-
-          <EmptyFeed activeFilter={activeFilter} />
-
-          <div className="rounded-2xl border border-outline/15 bg-white p-4">
-            <div className="flex items-start gap-3">
-              <Icon className="mt-0.5 text-xl text-primary">
-                info
-              </Icon>
-
-              <div>
-                <h3 className="text-sm font-bold text-on-surface">
-                  تعاملات اجتماعی هنوز فعال نیستند
-                </h3>
-
-                <p className="mt-1 text-xs leading-6 text-on-surface-variant">
-                  نمایش پست‌ها، واکنش‌ها، دیدگاه‌ها و شمارنده‌های واقعی به
-                  سرویس جریان اجتماعی نیاز دارد. به همین دلیل هیچ فعالیت
-                  نمونه‌ای در این صفحه نمایش داده نمی‌شود.
-                </p>
-              </div>
-            </div>
-          </div>
-        </main>
-
-        {/* Sidebar */}
-        <aside className="flex flex-col gap-5 lg:col-span-4">
-          <AccountabilityCard />
-
-          <InspirationCard />
-
-          <PrivacyCard />
-
-          <CommunityGuideline />
-        </aside>
-      </div>
+      {feedQuery.isLoading ? <div className="rounded-2xl bg-white p-10 text-center text-sm text-on-surface-variant">در حال دریافت جریان اجتماعی...</div> : null}
+      {feedQuery.isError ? <div className="rounded-2xl bg-error-container/40 p-5 text-xs text-on-error-container">{errorText(feedQuery.error)} <button onClick={() => feedQuery.refetch()} className="font-bold underline">تلاش دوباره</button></div> : null}
+      {!feedQuery.isLoading && !feedQuery.isError && posts.length === 0 ? <div className="rounded-2xl border border-dashed border-outline-variant bg-white p-10 text-center"><span className="material-symbols-outlined text-4xl text-outline">dynamic_feed</span><h3 className="mt-3 text-sm font-bold text-on-surface">هنوز پستی برای نمایش وجود ندارد</h3><p className="mt-2 text-xs text-on-surface-variant">با انتشار اولین قدم مثبت، جریان اجتماعی را شروع کن.</p></div> : null}
+      <section className="space-y-4">{posts.map((post) => <PostCard key={post.id} post={post} queryClient={queryClient} />)}</section>
+      {lastPage?.next_page && <button type="button" onClick={() => feedQuery.fetchNextPage()} disabled={feedQuery.isFetchingNextPage} className="w-full rounded-xl bg-white py-3 text-xs font-bold text-primary shadow-sm disabled:opacity-40">{feedQuery.isFetchingNextPage ? "در حال دریافت..." : "نمایش پست‌های بیشتر"}</button>}
     </div>
   );
 }
-
-export default SocialFeedPage;

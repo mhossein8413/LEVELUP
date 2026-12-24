@@ -13,6 +13,7 @@ from .views import (
     ActivityCategoriesView,
 )
 from .realtime import WebSocketTicketAPIView
+from .avatar_views import ProfileAvatarView
 
 
 app_name = "accounts"
@@ -24,6 +25,7 @@ urlpatterns = [
     path("realtime-ticket/", WebSocketTicketAPIView.as_view(), name="realtime-ticket"),
     path("change-password/", ChangePasswordView.as_view(), name="change-password"),
     path("profile/", ProfileView.as_view(), name="profile"),
+    path("profile/avatar/", ProfileAvatarView.as_view(), name="profile-avatar"),
     path("preferences/", PreferencesView.as_view(), name="preferences"),
     path("me/", MeView.as_view()),
     path("interests/", UserInterestsView.as_view(), name="interests"),

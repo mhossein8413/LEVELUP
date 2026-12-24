@@ -17,9 +17,21 @@ const updateProfile = async (profileData) => {
   return response.data;
 };
 
+const uploadAvatar = async (file) => {
+  const formData = new FormData();
+  formData.append("avatar", file);
+  const response = await api.post(
+    "/accounts/api/v1/profile/avatar/",
+    formData,
+    { headers: { "Content-Type": "multipart/form-data" } }
+  );
+  return response.data;
+};
+
 const profileService = {
   getProfile,
   updateProfile,
+  uploadAvatar,
 };
 
 export default profileService;

@@ -153,12 +153,18 @@ def calculate_level_progress(total_xp):
 
 
 def get_gamification_summary(user_id):
-    """Retrieve the user's XP balance, level and streak summary."""
+    """Retrieve XP and a timezone-correct, freshly recalculated streak summary."""
 
     user_id = _parse_uuid(user_id)
 
+    # The streak cache is updated on activity writes, but it can become stale
+    # while the user is inactive. Refresh it on reads as well so a streak
+    # older than yesterday is reported as zero without waiting for another log.
+    from gamification.rewards import refresh_user_streak
+
+    streak_data = refresh_user_streak(user_id)
+
     with connection.cursor() as cursor:
-        # Calculate the total awarded XP from the canonical XP ledger.
         cursor.execute(
             """
             SELECT COALESCE(SUM(amount), 0)
@@ -172,42 +178,12 @@ def get_gamification_summary(user_id):
         row = cursor.fetchone()
         total_xp = max(int(row[0] or 0), 0)
 
-        # Retrieve cached streak information.
-        cursor.execute(
-            """
-            SELECT
-                current_streak,
-                longest_streak,
-                last_activity_date
-            FROM public.user_streaks
-            WHERE user_id = %s
-            """,
-            [user_id],
-        )
-
-        streak_row = cursor.fetchone()
-
-    if streak_row:
-        current_streak, longest_streak, last_activity_date = streak_row
-    else:
-        current_streak = 0
-        longest_streak = 0
-        last_activity_date = None
-
     level_data = calculate_level_progress(total_xp)
 
     return {
         "total_xp": total_xp,
         "level": level_data,
-        "streak": {
-            "current_streak": current_streak,
-            "longest_streak": longest_streak,
-            "last_activity_date": (
-                last_activity_date.isoformat()
-                if last_activity_date
-                else None
-            ),
-        },
+        "streak": streak_data,
     }
 
 

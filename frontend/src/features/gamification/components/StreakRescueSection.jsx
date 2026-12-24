@@ -1,8 +1,11 @@
-import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useMemo } from "react";
 
-import { useWeeklyMatrix } from "../../goals/hooks/useGoalsData";
-import { useGamificationSummary } from "../hooks/useGamification";
+import {
+  useCompleteStreakRescue,
+  useGamificationSummary,
+  useStartStreakRescue,
+  useStreakRescueState,
+} from "../hooks/useGamification";
 
 const numberFormatter = new Intl.NumberFormat("fa-IR", {
   maximumFractionDigits: 2,
@@ -10,105 +13,6 @@ const numberFormatter = new Intl.NumberFormat("fa-IR", {
 
 function formatNumber(value) {
   return numberFormatter.format(Number(value) || 0);
-}
-
-function getDateGap(fromDate, toDate) {
-  if (!fromDate || !toDate) return null;
-
-  const from = new Date(`${fromDate}T12:00:00Z`);
-  const to = new Date(`${toDate}T12:00:00Z`);
-
-  if (
-    Number.isNaN(from.getTime()) ||
-    Number.isNaN(to.getTime())
-  ) {
-    return null;
-  }
-
-  return Math.round((to.getTime() - from.getTime()) / 86400000);
-}
-
-function getRemainingText(habit, day) {
-  if (habit.tracking_mode === "boolean") {
-    return "یک نوبت از این عادت را انجام بده و ثبت کن.";
-  }
-
-  const target = Number(day.target_value);
-  const current = Number(day.current_value);
-
-  if (
-    !Number.isFinite(target) ||
-    !Number.isFinite(current) ||
-    target <= 0
-  ) {
-    return "پیشرفت این عادت را در صفحه اهداف بررسی کن.";
-  }
-
-  const remaining = Math.max(0, target - current);
-  const unit = day.unit || habit.default_unit || "واحد";
-
-  if (habit.tracking_mode === "duration") {
-    return `حدود ${formatNumber(remaining)} ${unit} دیگر فعالیت ثبت کن تا به هدف روزانه برسی.`;
-  }
-
-  return `${formatNumber(remaining)} ${unit} دیگر از این فعالیت انجام بده تا هدف امروز کامل شود.`;
-}
-
-function buildCandidates(matrix) {
-  const today = matrix?.week?.today;
-  const habits = matrix?.habits || [];
-
-  if (!today || !Array.isArray(habits)) return [];
-
-  return habits
-    .map((habit) => {
-      const day = (habit.days || []).find(
-        (item) => item.date === today
-      );
-
-      if (!day || !day.scheduled || day.status === "completed") {
-        return null;
-      }
-
-      if (
-        habit.goal_direction !== "increase" &&
-        habit.goal_direction !== "maintain"
-      ) {
-        return null;
-      }
-
-      if (
-        habit.tracking_mode !== "boolean" &&
-        (day.target_value == null || day.progress_percent == null)
-      ) {
-        return null;
-      }
-
-      if (day.is_target_reached === true) return null;
-
-      const progress = Math.max(
-        0,
-        Math.min(100, Number(day.progress_percent) || 0)
-      );
-
-      // The first suggestion is the eligible daily goal closest to completion.
-      // A small tie-breaker prioritizes a habit already marked in progress.
-      const score =
-        progress + (day.status === "in_progress" ? 0.5 : 0);
-
-      return {
-        habitId: habit.id,
-        title: habit.title,
-        activityTypeName: habit.activity_type_name,
-        trackingMode: habit.tracking_mode,
-        progress,
-        day,
-        description: getRemainingText(habit, day),
-        score,
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => b.score - a.score);
 }
 
 function SectionMessage({ icon, title, description, tone = "neutral" }) {
@@ -131,53 +35,47 @@ function SectionMessage({ icon, title, description, tone = "neutral" }) {
 }
 
 export default function StreakRescueSection() {
-  const navigate = useNavigate();
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const summaryQuery = useGamificationSummary();
+  const rescueQuery = useStreakRescueState();
+  const startMutation = useStartStreakRescue();
+  const completeMutation = useCompleteStreakRescue();
 
-  const streakQuery = useGamificationSummary();
-  const matrixQuery = useWeeklyMatrix();
-
-  const streak = streakQuery.data?.streak || {};
-  const matrix = matrixQuery.data;
-  const today = matrix?.week?.today;
-
-  const candidates = useMemo(
-    () => buildCandidates(matrix),
-    [matrix]
+  const streak = summaryQuery.data?.streak || {};
+  const state = rescueQuery.data || {};
+  const rescue = state.rescue || null;
+  const mission = rescue?.mission || {};
+  const autoHabit = mission.auto_created_habit || null;
+  const recommendation = useMemo(
+    () => state.recommendation || mission.recommendation || null,
+    [state.recommendation, mission.recommendation]
   );
 
   const currentStreak = Number(streak.current_streak) || 0;
   const longestStreak = Number(streak.longest_streak) || 0;
-  const lastActivityDate = streak.last_activity_date || null;
-  const dateGap = getDateGap(lastActivityDate, today);
+  const isLoading = summaryQuery.isLoading || rescueQuery.isLoading;
+  const hasError = summaryQuery.isError || rescueQuery.isError;
+  const isAccepted = rescue?.status === "accepted";
+  const isWorking = startMutation.isPending || completeMutation.isPending;
+  const mode = state.mode;
+  const isEligibleOffer =
+    (
+      (!rescue && (mode === "protect" || mode === "repair") && state.eligible === true) ||
+      rescue?.status === "offered"
+    ) && Boolean(recommendation);
 
-  const streakState = useMemo(() => {
-    if (lastActivityDate && dateGap === 0) return "safe";
-    if (currentStreak > 0) return "at-risk";
-    if (longestStreak > 0) return "broken";
-    return "new";
-  }, [currentStreak, dateGap, lastActivityDate, longestStreak]);
-
-  const selectedCandidate = candidates.length
-    ? candidates[selectedIndex % candidates.length]
-    : null;
-
-  const isLoading = streakQuery.isLoading || matrixQuery.isLoading;
-  const hasError = streakQuery.isError || matrixQuery.isError;
-
-  const handleOpenGoals = () => {
-    navigate("/goals", {
-      state: selectedCandidate
-        ? {
-            streakRescueSuggestion: {
-              habitId: selectedCandidate.habitId,
-              habitTitle: selectedCandidate.title,
-              date: today,
-            },
-          }
-        : undefined,
-    });
+  const handleStart = () => startMutation.mutate();
+  const handleComplete = () => {
+    if (rescue?.id) completeMutation.mutate(rescue.id);
   };
+
+  const operationError =
+    startMutation.error?.message || completeMutation.error?.message || "";
+
+  const missionTitle =
+    autoHabit?.title || recommendation?.habit_title || rescue?.title || "مأموریت استمرار";
+  const missionGoal = autoHabit
+    ? `${formatNumber(autoHabit.goal_target_value)}${autoHabit.unit ? ` ${autoHabit.unit}` : " نوبت"}`
+    : recommendation?.mission_text || "مأموریت کوتاه امروز";
 
   return (
     <section
@@ -190,11 +88,9 @@ export default function StreakRescueSection() {
             <span className="material-symbols-outlined text-2xl">local_fire_department</span>
           </div>
           <div>
-            <h2 className="text-lg font-extrabold text-slate-800">
-              نجات زنجیره استمرار
-            </h2>
+            <h2 className="text-lg font-extrabold text-slate-800">نجات زنجیره استمرار</h2>
             <p className="mt-1 text-xs leading-5 text-slate-500">
-              پیشنهاد فعالیت بر اساس میزان پیشرفت عادت‌های امروز
+              ساخت خودکار عادت یک‌روزه و ثبت مأموریت با یک دکمه
             </p>
           </div>
         </div>
@@ -213,7 +109,7 @@ export default function StreakRescueSection() {
         {isLoading && (
           <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-500">
             <span className="material-symbols-outlined animate-spin">progress_activity</span>
-            در حال بررسی وضعیت استمرار و اهداف امروز...
+            در حال بررسی وضعیت استمرار...
           </div>
         )}
 
@@ -222,136 +118,210 @@ export default function StreakRescueSection() {
             icon="error_outline"
             title="دریافت اطلاعات نجات استمرار ناموفق بود"
             description={
-              matrixQuery.error?.response?.data?.message ||
-              streakQuery.error?.response?.data?.message ||
-              matrixQuery.error?.message ||
-              streakQuery.error?.message ||
-              "اطلاعات لازم برای پیشنهاد فعالیت دریافت نشد."
+              rescueQuery.error?.response?.data?.message ||
+              summaryQuery.error?.response?.data?.message ||
+              rescueQuery.error?.message ||
+              summaryQuery.error?.message ||
+              "اطلاعات لازم دریافت نشد."
             }
             tone="warning"
           />
         )}
 
-        {!isLoading && !hasError && streakState === "safe" && (
+        {!isLoading && !hasError && mode === "safe" && (
           <SectionMessage
             icon="verified"
-            title="استمرار امروزت ثبت شده است"
-            description="امروز حداقل یک هدف روزانه را تکمیل کرده‌ای و زنجیره فعلی‌ات برای امروز حفظ شده است."
+            title="استمرار امروزت حفظ شده است"
+            description="فعالیت امروز ثبت شده و فعلاً نیازی به مأموریت نجات نداری."
             tone="success"
           />
         )}
 
-        {!isLoading && !hasError && streakState === "at-risk" && (
-          <SectionMessage
-            icon="schedule"
-            title="برای حفظ استریکت هنوز فرصت داری"
-            description="آخرین روز ثبت‌شده امروز نیست. یکی از هدف‌های روزانه باقی‌مانده را کامل کن تا استمرار امروزت ثبت شود."
-            tone="warning"
-          />
-        )}
-
-        {!isLoading && !hasError && streakState === "broken" && (
-          <SectionMessage
-            icon="restart_alt"
-            title="زنجیره قبلی قطع شده است"
-            description="می‌توانی با انجام یک هدف روزانه دوباره شروع کنی. احیای زنجیره قبلی و پاداش نجات، تا زمان اتصال سرویس بک‌اند از این صفحه انجام نمی‌شود."
-            tone="danger"
-          />
-        )}
-
-        {!isLoading && !hasError && streakState === "new" && (
+        {!isLoading && !hasError && mode === "new" && (
           <SectionMessage
             icon="flag"
             title="زمان ساخت اولین زنجیره استمرار است"
-            description="یک هدف روزانه را انتخاب کن و تکمیل آن را ثبت کن تا زنجیره‌ات شروع شود."
+            description="یک فعالیت معتبر ثبت کن تا اولین روز زنجیره‌ات شروع شود."
             tone="neutral"
           />
         )}
 
-        {!isLoading && !hasError && selectedCandidate && streakState !== "safe" && (
+        {!isLoading && !hasError && mode === "broken" && !rescue && (
+          <SectionMessage
+            icon="restart_alt"
+            title="در حال حاضر امکان نجات زنجیره قبلی وجود ندارد"
+            description={state.message || "می‌توانی از امروز زنجیره جدیدی شروع کنی."}
+            tone="danger"
+          />
+        )}
+
+        {!isLoading && !hasError && isEligibleOffer && (
           <article className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4 sm:p-5">
             <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
               <div className="min-w-0">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700">
                   <span className="material-symbols-outlined text-sm">auto_awesome</span>
-                  پیشنهاد الگوریتم
+                  پیشنهاد شخصی‌سازی‌شده
                 </div>
                 <h3 className="mt-3 break-words text-base font-extrabold text-slate-800">
-                  {selectedCandidate.title}
+                  {recommendation.habit_title}
                 </h3>
-                {selectedCandidate.activityTypeName && (
-                  <p className="mt-1 text-xs text-slate-500">
-                    {selectedCandidate.activityTypeName}
-                  </p>
+                {recommendation.activity_type_name && (
+                  <p className="mt-1 text-xs text-slate-500">{recommendation.activity_type_name}</p>
                 )}
               </div>
-              <span className="shrink-0 rounded-xl bg-white px-3 py-2 text-sm font-bold text-indigo-700">
-                {formatNumber(selectedCandidate.progress)}٪ تکمیل
-              </span>
-            </div>
-
-            <div className="mt-4 h-2 overflow-hidden rounded-full bg-white">
-              <div
-                className="h-full rounded-full bg-indigo-600 transition-all"
-                style={{ width: `${selectedCandidate.progress}%` }}
-              />
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                <span className="rounded-xl bg-white px-3 py-2 text-sm font-bold text-indigo-700">
+                  امتیاز پیشنهاد: {formatNumber(recommendation.score)}
+                </span>
+                {recommendation.confidence_label && (
+                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                    recommendation.confidence === "low"
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-emerald-100 text-emerald-800"
+                  }`}>
+                    {recommendation.confidence_label}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="mt-4 rounded-xl bg-white p-3">
-              <p className="text-xs font-bold text-slate-500">قدم پیشنهادی</p>
+              <p className="text-xs font-bold text-slate-500">مأموریت امروز</p>
               <p className="mt-1 text-sm leading-7 text-slate-700">
-                {selectedCandidate.description}
+                {recommendation.mission_text}
               </p>
-              <p className="mt-2 text-[11px] leading-5 text-slate-400">
-                این پیشنهاد از بین هدف‌های روزانه برنامه‌ریزی‌شده، با اولویت عادت نزدیک‌تر به تکمیل انتخاب شده است.
-              </p>
-            </div>
-
-            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-              <button
-                type="button"
-                onClick={handleOpenGoals}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-indigo-700"
-              >
-                <span className="material-symbols-outlined text-lg">task_alt</span>
-                رفتن به ثبت این عادت
-              </button>
-
-              {candidates.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSelectedIndex((current) =>
-                      (current + 1) % candidates.length
-                    )
-                  }
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-white px-4 py-3 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-50"
-                >
-                  <span className="material-symbols-outlined text-lg">autorenew</span>
-                  پیشنهاد دیگر
-                </button>
+              {recommendation.reason && (
+                <p className="mt-2 text-[11px] leading-5 text-slate-400">
+                  {recommendation.reason}
+                </p>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={isWorking}
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isWorking ? (
+                <span className="material-symbols-outlined animate-spin">progress_activity</span>
+              ) : (
+                <span className="material-symbols-outlined text-lg">bolt</span>
+              )}
+              {mode === "protect"
+                ? "ساخت خودکار عادت و حفظ استمرار"
+                : "ساخت خودکار عادت و نجات زنجیره"}
+            </button>
           </article>
         )}
 
-        {!isLoading && !hasError && !selectedCandidate && streakState !== "safe" && (
+        {!isLoading && !hasError && isAccepted && !autoHabit?.id && (
+          <article className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 sm:p-5">
+            <p className="text-sm font-bold text-amber-900">آماده‌سازی خودکار عادت کامل نشده است.</p>
+            <p className="mt-1 text-xs leading-6 text-amber-800">برای مأموریت‌های قدیمی، عادت یک‌روزه را با همان پیشنهاد قبلی ایجاد کن.</p>
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={isWorking}
+              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-amber-700 disabled:opacity-60"
+            >
+              ساخت خودکار عادت یک‌روزه
+            </button>
+          </article>
+        )}
+
+        {!isLoading && !hasError && isAccepted && autoHabit?.id && (
+          <article className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 sm:p-5">
+            <div className="flex items-center gap-2 text-emerald-800">
+              <span className="material-symbols-outlined text-xl">task_alt</span>
+              <h3 className="font-extrabold">عادت یک‌روزه با موفقیت ساخته شد</h3>
+            </div>
+            <p className="mt-2 text-sm font-bold text-slate-800">{missionTitle}</p>
+            {recommendation?.confidence_label && (
+              <span className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                recommendation.confidence === "low"
+                  ? "bg-amber-100 text-amber-800"
+                  : "bg-emerald-100 text-emerald-800"
+              }`}>
+                {recommendation.confidence_label}
+              </span>
+            )}
+            <div className="mt-3 grid gap-2 rounded-xl bg-white p-3 text-xs text-slate-600 sm:grid-cols-2">
+              <p>هدف امروز: <strong className="text-slate-800">{missionGoal}</strong></p>
+              <p>بازه برنامه: <strong className="text-slate-800">{autoHabit?.start_time || "اکنون"} تا ۲۳:۵۹</strong></p>
+              <p>تاریخ شروع و پایان: <strong className="text-slate-800">فقط امروز</strong></p>
+              <p>وضعیت: <strong className="text-emerald-700">در انتظار تأیید تکمیل</strong></p>
+            </div>
+            {rescue?.mission?.recommendation?.mission_text && (
+              <p className="mt-3 text-xs leading-6 text-slate-600">
+                {rescue.mission.recommendation.mission_text}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={handleComplete}
+              disabled={isWorking || !autoHabit?.id}
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {completeMutation.isPending ? (
+                <span className="material-symbols-outlined animate-spin">progress_activity</span>
+              ) : (
+                <span className="material-symbols-outlined">check_circle</span>
+              )}
+              مأموریت را انجام دادم؛ ثبت خودکار فعالیت و نجات استمرار
+            </button>
+            <p className="mt-2 text-[11px] leading-5 text-slate-500">
+              با زدن این دکمه، فعالیت با مقدار هدف از پیش تعیین‌شده به‌صورت خوداظهاری ثبت می‌شود. فقط پس از انجام واقعی مأموریت آن را تأیید کن.
+            </p>
+          </article>
+        )}
+
+        {!isLoading && !hasError && operationError && (
           <SectionMessage
-            icon="event_available"
+            icon="error_outline"
+            title="عملیات کامل نشد"
+            description={operationError}
+            tone="warning"
+          />
+        )}
+
+        {!isLoading && !hasError && completeMutation.isSuccess && (
+          <SectionMessage
+            icon="verified"
+            title="مأموریت با موفقیت ثبت شد"
+            description={
+              Number(completeMutation.data?.rescue?.reward_xp || 0) > 0
+                ? `زنجیره استمرار احیا شد و ${formatNumber(completeMutation.data.rescue.reward_xp)} XP پاداش گرفتی.`
+                : `فعالیت امروز ثبت شد و استمرار حفظ شد. تعداد روزهای فعلی: ${formatNumber(completeMutation.data?.rescue?.streak?.current_streak || summaryQuery.data?.streak?.current_streak || 0)} روز.`
+            }
+            tone="success"
+          />
+        )}
+
+        {!isLoading && !hasError && mode === "protect" && !rescue && !state.eligible && (
+          <SectionMessage
+            icon="info"
             title="پیشنهاد خودکار در دسترس نیست"
-            description="در ماتریس امروز، هدف روزانه واجد شرایط و تکمیل‌نشده‌ای پیدا نشد. عادت‌ها و برنامه روزانه‌ات را در صفحه اهداف بررسی کن."
+            description={state.message || "برای امروز پیشنهاد مناسبی پیدا نشد."}
             tone="neutral"
           />
         )}
 
-        <div className="rounded-xl border border-dashed border-slate-200 px-4 py-3">
-          <div className="flex items-start gap-2">
-            <span className="material-symbols-outlined mt-0.5 text-base text-slate-400">info</span>
-            <p className="text-xs leading-6 text-slate-500">
-              در این مرحله، الگوریتم پیشنهاد را از داده واقعی ماتریس هفتگی می‌سازد و دکمه، صفحه عادت‌ها را باز می‌کند. ثبت رسمی نجات استریک، بازیابی زنجیره قطع‌شده و پاداش ۱۵ XP هنوز به API اختصاصی بک‌اند نیاز دارند؛ این صفحه به‌تنهایی چیزی را به‌عنوان نجات موفق ثبت نمی‌کند.
-            </p>
-          </div>
-        </div>
+        {!isLoading && !hasError && mode === "repair" && !rescue && !state.eligible && (
+          <SectionMessage
+            icon="info"
+            title="نجات هوشمند فعلاً در دسترس نیست"
+            description={state.message || "شرایط لازم برای استفاده از نجات زنجیره فراهم نیست."}
+            tone="neutral"
+          />
+        )}
+
+        {(startMutation.isPending || completeMutation.isPending) && (
+          <p className="text-center text-xs text-slate-500">
+            لطفاً صفحه را نبند؛ عملیات در حال ثبت اتمیک در حساب تو است.
+          </p>
+        )}
       </div>
     </section>
   );

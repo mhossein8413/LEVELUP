@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import connection
@@ -486,6 +486,76 @@ def _get_weekly_activity(user_id, today, week_start):
     return weekly_activity
 
 
+
+def _get_xp_earned_today(user_id, today, timezone_name):
+    """Sum awarded XP created within the user's current local calendar day."""
+
+    try:
+        user_timezone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        user_timezone = ZoneInfo("UTC")
+
+    local_start = datetime.combine(
+        today,
+        time.min,
+        tzinfo=user_timezone,
+    )
+    local_end = datetime.combine(
+        today + timedelta(days=1),
+        time.min,
+        tzinfo=user_timezone,
+    )
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0)
+            FROM public.xp_transactions
+            WHERE user_id = %s
+              AND status = 'awarded'
+              AND created_at >= %s
+              AND created_at < %s
+            """,
+            [user_id, local_start, local_end],
+        )
+        row = cursor.fetchone()
+
+    return int(row[0] or 0)
+
+
+def _get_dashboard_active_challenges(user_id):
+    """Return the user's joined/owned open and active challenges for dashboard."""
+
+    from challenges.services import get_my_challenges
+
+    result = get_my_challenges(
+        user_id=user_id,
+        challenge_status=None,
+        page=1,
+        page_size=50,
+    )
+
+    user_id_text = str(user_id)
+    active_challenges = []
+
+    for challenge in result.get("challenges", []):
+        if challenge.get("status") not in ("open", "active"):
+            continue
+
+        is_creator = str(
+            (challenge.get("creator") or {}).get("id") or ""
+        ) == user_id_text
+        participant_status = challenge.get("participant_status")
+
+        # Invitations and users who have left should not appear as active.
+        if not is_creator and participant_status not in ("active", "completed"):
+            continue
+
+        active_challenges.append(challenge)
+
+    return active_challenges
+
+
 def get_dashboard_data(user_id):
     """
     Build the main dashboard data for an authenticated user.
@@ -507,6 +577,35 @@ def get_dashboard_data(user_id):
         today=today,
         week_start=week_start,
     )
+
+    active_challenges = _get_dashboard_active_challenges(user_id)
+    xp_earned_today = _get_xp_earned_today(
+        user_id=user_id,
+        today=today,
+        timezone_name=profile["timezone"],
+    )
+
+    # Recalculating here also ensures the dashboard never displays an expired
+    # cached streak. Longest streak remains historical and is not reset.
+    from gamification.services import get_gamification_summary
+    gamification_summary = get_gamification_summary(user_id)
+    level_data = gamification_summary["level"]
+    current_level = int(level_data["level"])
+    gamification_data = {
+        "total_xp": gamification_summary["total_xp"],
+        "level": current_level,
+        "level_title": level_data["name"],
+        "xp_in_current_level": level_data["xp_in_current_level"],
+        "xp_required_for_next_level": level_data["xp_required_for_next_level"],
+        "xp_remaining_to_next_level": level_data["xp_remaining_to_next_level"],
+        "next_level": (
+            current_level + 1
+            if not level_data["is_max_level"]
+            else None
+        ),
+        "progress_percent": level_data["progress_percent"],
+        "is_max_level": level_data["is_max_level"],
+    }
 
     completed_activities_today = 0
     total_duration_seconds_today = 0
@@ -548,6 +647,9 @@ def get_dashboard_data(user_id):
         "date": today.isoformat(),
         "timezone": profile["timezone"],
         "latest_badges": latest_badges,
+        "active_challenges": active_challenges,
+        "streak": gamification_summary["streak"],
+        "gamification": gamification_data,
 
         "user": {
             "id": str(user_id),
@@ -565,6 +667,8 @@ def get_dashboard_data(user_id):
             "total_duration_seconds_today": (
                 total_duration_seconds_today
             ),
+            "xp_earned_today": xp_earned_today,
+            "active_challenges_count": len(active_challenges),
         },
 
         "habits": habits,

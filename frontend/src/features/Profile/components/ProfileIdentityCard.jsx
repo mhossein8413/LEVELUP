@@ -1,5 +1,6 @@
 import { useState } from "react";
 import EditProfileModal from "./EditProfileModal";
+import { getMediaUrl } from "../../../utils/media";
 
 function ProfileIdentityCard({ user, profile }) {
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -31,15 +32,17 @@ function ProfileIdentityCard({ user, profile }) {
         <div className="relative flex flex-col gap-6 sm:flex-row sm:items-center">
           {/* Avatar */}
           <div className="flex shrink-0 justify-center sm:justify-start">
-            <div className="flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-4 border-white/10 bg-gradient-to-br from-indigo-500 to-purple-600 text-3xl font-bold text-white shadow-lg">
-              {profile?.avatar_url ? (
+            <div className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-4 border-white/10 bg-gradient-to-br from-indigo-500 to-purple-600 text-3xl font-bold text-white shadow-lg">
+              <span>{initials || "U"}</span>
+              {profile?.avatar_url && (
                 <img
-                  src={profile.avatar_url}
+                  src={getMediaUrl(profile.avatar_url)}
                   alt={displayName}
-                  className="h-full w-full object-cover"
+                  className="absolute inset-0 h-full w-full object-cover"
+                  onError={(event) => {
+                    event.currentTarget.style.display = "none";
+                  }}
                 />
-              ) : (
-                initials || "U"
               )}
             </div>
           </div>

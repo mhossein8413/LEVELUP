@@ -19,6 +19,10 @@ function getChallengeStatus(status) {
       label: "در حال انجام",
       className: "bg-secondary-container text-on-secondary-container",
     },
+    open: {
+      label: "در انتظار شروع",
+      className: "bg-surface-container text-on-surface-variant",
+    },
     completed: {
       label: "تکمیل‌شده",
       className: "bg-primary-fixed text-on-primary-fixed",
@@ -249,7 +253,7 @@ export default function ActiveChallenges({
           </h3>
 
           <p className="mx-auto mt-2 max-w-sm text-xs leading-6 text-on-surface-variant">
-            اطلاعات چالش‌ها هنوز از سرویس داشبورد دریافت نمی‌شود. پس از تکمیل اتصال، چالش‌های در حال انجام اینجا نمایش داده خواهند شد.
+            در حال دریافت اطلاعات چالش‌ها هستیم.
           </p>
 
         </div>
@@ -265,13 +269,16 @@ export default function ActiveChallenges({
               <ChallengeCard challenge={challenge} />
 
               {onOpenChallenge && (
-                <button
-                  type="button"
-                  onClick={() => onOpenChallenge(challenge)}
-                  className="sr-only"
-                >
-                  مشاهده {challenge.title || challenge.name}
-                </button>
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onOpenChallenge(challenge)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-primary-fixed px-3 py-2 text-xs font-bold text-on-primary-fixed transition hover:bg-primary hover:text-white"
+                  >
+                    مشاهده جزئیات چالش
+                    <span className="material-symbols-outlined text-sm">arrow_back</span>
+                  </button>
+                </div>
               )}
 
             </div>

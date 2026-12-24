@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { useUpdateProfile } from "../hooks/useUpdateProfile";
+import { useUpdateProfile, useUploadProfileAvatar } from "../hooks/useUpdateProfile";
+import { getMediaUrl } from "../../../utils/media";
 
 const EMPTY_FORM = {
   display_name: "",
@@ -12,10 +13,13 @@ const EMPTY_FORM = {
 
 function EditProfileModal({ open, profile, onClose }) {
   const [form, setForm] = useState(EMPTY_FORM);
+  const [avatarFile, setAvatarFile] = useState(null);
+  const [avatarPreview, setAvatarPreview] = useState("");
+  const [avatarValidationError, setAvatarValidationError] = useState("");
 
   const updateMutation = useUpdateProfile();
-
-  const isSaving = updateMutation.isPending;
+  const avatarUploadMutation = useUploadProfileAvatar();
+  const isBusy = updateMutation.isPending || avatarUploadMutation.isPending;
 
   // Load current profile values whenever modal opens
   useEffect(() => {
@@ -27,8 +31,17 @@ function EditProfileModal({ open, profile, onClose }) {
       timezone: profile?.timezone || "UTC",
     });
 
+    setAvatarFile(null);
+    setAvatarPreview("");
+    setAvatarValidationError("");
     updateMutation.reset();
+    avatarUploadMutation.reset();
   }, [open, profile]);
+
+  useEffect(() => {
+    if (!avatarPreview) return undefined;
+    return () => URL.revokeObjectURL(avatarPreview);
+  }, [avatarPreview]);
 
   // Lock background scroll and support Escape
   useEffect(() => {
@@ -39,7 +52,7 @@ function EditProfileModal({ open, profile, onClose }) {
     document.body.style.overflow = "hidden";
 
     const handleKeyDown = (event) => {
-      if (event.key === "Escape" && !isSaving) {
+      if (event.key === "Escape" && !isBusy) {
         onClose();
       }
     };
@@ -50,7 +63,7 @@ function EditProfileModal({ open, profile, onClose }) {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open, isSaving, onClose]);
+  }, [open, isBusy, onClose]);
 
   if (!open) return null;
 
@@ -59,6 +72,39 @@ function EditProfileModal({ open, profile, onClose }) {
       ...previous,
       [name]: value,
     }));
+  };
+
+  const handleAvatarSelect = (event) => {
+    const file = event.target.files?.[0] || null;
+    setAvatarValidationError("");
+    if (!file) return;
+
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+    if (!allowedTypes.includes(file.type)) {
+      setAvatarValidationError("فرمت عکس باید JPG، PNG یا WEBP باشد.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setAvatarValidationError("حجم عکس نباید بیشتر از ۵ مگابایت باشد.");
+      event.target.value = "";
+      return;
+    }
+
+    setAvatarFile(file);
+    setAvatarPreview(URL.createObjectURL(file));
+  };
+
+  const handleAvatarUpload = async () => {
+    if (!avatarFile) return;
+    try {
+      await avatarUploadMutation.mutateAsync(avatarFile);
+      setAvatarFile(null);
+      setAvatarPreview("");
+      setAvatarValidationError("");
+    } catch {
+      // Keep the selected file so the user can retry.
+    }
   };
 
   const handleSubmit = async (event) => {
@@ -85,6 +131,10 @@ function EditProfileModal({ open, profile, onClose }) {
     "";
 
   const fieldErrors = responseError?.errors || {};
+  const avatarError =
+    avatarUploadMutation.error?.response?.data?.message ||
+    avatarUploadMutation.error?.message ||
+    avatarValidationError;
 
   return createPortal(
     <div
@@ -95,7 +145,7 @@ function EditProfileModal({ open, profile, onClose }) {
       onMouseDown={(event) => {
         if (
           event.target === event.currentTarget &&
-          !isSaving
+          !isBusy
         ) {
           onClose();
         }
@@ -132,7 +182,7 @@ function EditProfileModal({ open, profile, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            disabled={isSaving}
+            disabled={isBusy}
             aria-label="بستن پنجره"
             className="rounded-lg p-2 text-outline transition hover:bg-surface-low disabled:opacity-40"
           >
@@ -148,6 +198,59 @@ function EditProfileModal({ open, profile, onClose }) {
           onSubmit={handleSubmit}
           className="flex flex-col gap-5 overflow-y-auto p-5 sm:p-6"
         >
+
+          {/* Profile avatar upload */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-surface-highest bg-surface-low/50 p-4 sm:flex-row sm:items-center">
+            <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-surface-container text-primary shadow-sm">
+              {(avatarPreview || profile?.avatar_url) ? (
+                <img
+                  src={avatarPreview || getMediaUrl(profile?.avatar_url)}
+                  alt="پیش‌نمایش عکس پروفایل"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="material-symbols-outlined text-3xl">person</span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="text-sm font-semibold text-on-surface">عکس پروفایل</p>
+              <p className="text-xs leading-5 text-on-surface-variant">فرمت JPG، PNG یا WEBP؛ حداکثر ۵ مگابایت</p>
+              <div className="flex flex-wrap gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-outline-variant/50 bg-white px-3 py-2 text-xs font-semibold text-on-surface transition hover:bg-surface-container">
+                  <span className="material-symbols-outlined text-base">photo_camera</span>
+                  انتخاب عکس
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={handleAvatarSelect}
+                    disabled={isBusy}
+                  />
+                </label>
+                {avatarFile && (
+                  <button
+                    type="button"
+                    onClick={handleAvatarUpload}
+                    disabled={isBusy}
+                    className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white transition hover:bg-primary-container disabled:opacity-50"
+                  >
+                    {avatarUploadMutation.isPending ? (
+                      <span className="material-symbols-outlined animate-spin text-base">progress_activity</span>
+                    ) : (
+                      <span className="material-symbols-outlined text-base">upload</span>
+                    )}
+                    بارگذاری عکس
+                  </button>
+                )}
+              </div>
+              {avatarError && (
+                <p className="text-xs text-red-600" role="alert">{avatarError}</p>
+              )}
+              {avatarUploadMutation.isSuccess && !avatarFile && (
+                <p className="text-xs text-emerald-700">عکس پروفایل ذخیره شد.</p>
+              )}
+            </div>
+          </div>
 
           {/* Display name */}
           <div className="space-y-2">
@@ -279,7 +382,7 @@ function EditProfileModal({ open, profile, onClose }) {
             <button
               type="button"
               onClick={onClose}
-              disabled={isSaving}
+              disabled={isBusy}
               className="rounded-xl bg-surface-low px-5 py-3 text-sm font-semibold text-on-surface transition hover:bg-surface-container-high disabled:opacity-50"
             >
               انصراف
@@ -287,11 +390,11 @@ function EditProfileModal({ open, profile, onClose }) {
 
             <button
               type="submit"
-              disabled={isSaving || !form.timezone.trim()}
+              disabled={isBusy || !form.timezone.trim()}
               className="flex items-center justify-center gap-2 rounded-xl bg-primary px-6 py-3 text-sm font-semibold text-white transition hover:bg-primary-container disabled:cursor-not-allowed disabled:opacity-50"
             >
 
-              {isSaving ? (
+              {isBusy ? (
                 <>
                   <span className="material-symbols-outlined animate-spin">
                     progress_activity

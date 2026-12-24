@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 
 from gamification.streak_rescue import (
     accept_streak_rescue_offer,
+    complete_streak_rescue_mission,
     create_streak_rescue_offer,
     dismiss_streak_rescue_offer,
     get_streak_rescue_state,
@@ -75,7 +76,17 @@ class StreakRescueActionView(APIView):
                     user_id=request.user.pk,
                     rescue_id=rescue_id,
                 )
-                message = "مأموریت نجات پذیرفته شد. با ثبت فعالیت واقعی آن را تکمیل کن."
+                message = "عادت یک‌روزه و هدف آن خودکار ساخته شد. پس از انجام مأموریت، دکمه تکمیل را بزن."
+            elif action == "complete":
+                result = complete_streak_rescue_mission(
+                    user_id=request.user.pk,
+                    rescue_id=rescue_id,
+                )
+                message = (
+                    "مأموریت قبلاً تکمیل شده بود."
+                    if result.get("already_completed")
+                    else "فعالیت به‌صورت خودکار ثبت شد و زنجیره استمرار به‌روزرسانی شد."
+                )
             elif action == "dismiss":
                 result = dismiss_streak_rescue_offer(
                     user_id=request.user.pk,

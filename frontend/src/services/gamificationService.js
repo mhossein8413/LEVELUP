@@ -20,6 +20,40 @@ const getGamificationSummary = async () => {
   return response.data;
 };
 
+const getStreakRescueState = async () => {
+  const response = await api.get(`${getGamificationEndpoint()}/streak-rescue/`);
+  return response.data;
+};
+
+const createStreakRescueOffer = async () => {
+  const response = await api.post(`${getGamificationEndpoint()}/streak-rescue/`, {});
+  return response.data;
+};
+
+const acceptStreakRescue = async (rescueId) => {
+  const response = await api.post(
+    `${getGamificationEndpoint()}/streak-rescue/${rescueId}/accept/`,
+    {}
+  );
+  return response.data;
+};
+
+const completeStreakRescue = async (rescueId) => {
+  const response = await api.post(
+    `${getGamificationEndpoint()}/streak-rescue/${rescueId}/complete/`,
+    {}
+  );
+  return response.data;
+};
+
+const dismissStreakRescue = async (rescueId) => {
+  const response = await api.post(
+    `${getGamificationEndpoint()}/streak-rescue/${rescueId}/dismiss/`,
+    {}
+  );
+  return response.data;
+};
+
 const getXpTransactions = async (limit = 20) => {
   const response = await api.get(
     `${getGamificationEndpoint()}/transactions/`,
@@ -33,6 +67,11 @@ const getXpTransactions = async (limit = 20) => {
 
 const gamificationService = {
   getGamificationSummary,
+  getStreakRescueState,
+  createStreakRescueOffer,
+  acceptStreakRescue,
+  completeStreakRescue,
+  dismissStreakRescue,
   getXpTransactions,
 };
 

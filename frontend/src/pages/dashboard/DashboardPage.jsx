@@ -1,4 +1,6 @@
 
+import { useNavigate } from "react-router-dom";
+
 import { useDashboard } from "../../features/dashboard/hooks/useDashboard";
 
 import DashboardHeader from "../../features/dashboard/components/DashboardHeader";
@@ -17,6 +19,14 @@ import Alert from "../../components/ui/Alert";
 
 
 function DashboardPage() {
+  const navigate = useNavigate();
+
+  const openChallenge = (challenge) => {
+    navigate(`/challenges/${challenge.id}`, {
+      state: { challenge, from: "/dashboard" },
+    });
+  };
+
   const {
     data: dashboard,
     isLoading,
@@ -100,6 +110,7 @@ function DashboardPage() {
 
           <ActiveChallenges
             challenges={dashboard?.active_challenges}
+            onOpenChallenge={openChallenge}
           />
 
 

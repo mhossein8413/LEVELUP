@@ -12,6 +12,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { useAuthStore } from "../stores/authStore";
 import { useProfile } from "../features/Profile/hooks/useProfile";
+import { getMediaUrl } from "../utils/media";
 
 
 const navigationItems = [
@@ -109,7 +110,7 @@ function MainLayout() {
     .map((part) => part[0])
     .join("");
 
-  const avatarUrl = profile?.avatar_url;
+  const avatarUrl = getMediaUrl(profile?.avatar_url);
 
   const secondaryText =
     authUser?.email ||

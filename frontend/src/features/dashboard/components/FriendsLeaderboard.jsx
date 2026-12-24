@@ -1,3 +1,5 @@
+import { getMediaUrl } from "../../../utils/media";
+
 
 function formatNumber(value) {
   return new Intl.NumberFormat("fa-IR").format(value);
@@ -110,7 +112,7 @@ function FriendsLeaderboard({ friends, currentUserId }) {
 
                   {friend.avatar_url ? (
                     <img
-                      src={friend.avatar_url}
+                      src={getMediaUrl(friend.avatar_url)}
                       alt={name}
                       className="h-9 w-9 shrink-0 rounded-full object-cover"
                     />
